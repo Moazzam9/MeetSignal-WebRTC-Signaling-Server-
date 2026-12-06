@@ -58,6 +58,7 @@ export interface JoinAckPayload {
   self?: PeerInfo;
   peers?: PeerInfo[];
   locked?: boolean;
+  resumed?: boolean;
   error?: {
     code: SignalingErrorCode;
     message: string;

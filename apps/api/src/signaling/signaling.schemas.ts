@@ -28,7 +28,7 @@ export const offerEventSchema = z
     sdp: z
       .object({
         type: z.literal('offer'),
-        sdp: z.string().min(1).max(65536),
+        sdp: z.string().min(1).max(32768),
       })
       .strict(),
   })
@@ -42,7 +42,7 @@ export const answerEventSchema = z
     sdp: z
       .object({
         type: z.literal('answer'),
-        sdp: z.string().min(1).max(65536),
+        sdp: z.string().min(1).max(32768),
       })
       .strict(),
   })
@@ -55,7 +55,7 @@ export const iceCandidateEventSchema = z
     targetPeerId: peerIdSchema,
     candidate: z
       .object({
-        candidate: z.string().max(4096),
+        candidate: z.string().max(2048),
         sdpMid: z.string().max(128).nullable().optional(),
         sdpMLineIndex: z.number().int().min(0).max(128).nullable().optional(),
         usernameFragment: z.string().max(256).nullable().optional(),

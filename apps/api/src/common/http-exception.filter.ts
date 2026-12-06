@@ -18,8 +18,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
+    const rawStatus =
+      (exception as { status?: unknown; statusCode?: unknown } | null)?.status ??
+      (exception as { statusCode?: unknown } | null)?.statusCode;
+    const clientHttpStatus =
+      typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 500 ? rawStatus : null;
+
     const status =
-      exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : (clientHttpStatus ?? HttpStatus.INTERNAL_SERVER_ERROR);
 
     let message = 'Internal server error';
     let errorName = 'InternalServerError';
@@ -39,6 +47,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
           message = exception.message;
         }
       }
+    } else if (clientHttpStatus !== null && exception instanceof Error) {
+      errorName = exception.name;
+      message = exception.message;
     } else if (exception instanceof Error) {
       this.logger.error(
         { err: exception, path: request.url, method: request.method },

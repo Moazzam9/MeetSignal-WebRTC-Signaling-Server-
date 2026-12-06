@@ -23,10 +23,15 @@ export class RedisIoAdapter extends IoAdapter {
   private subClient: Redis | null = null;
   private readonly allowedOrigins: Set<string>;
   private readonly redisUrl: string | undefined;
+  private readonly recoveryWindowMs: number;
 
   constructor(app: INestApplication, configService: ConfigService<EnvConfig, true>) {
     super(app);
     this.redisUrl = configService.get('REDIS_URL', { infer: true });
+    this.recoveryWindowMs = Math.max(
+      configService.get('SIGNALING_RECONNECT_GRACE_MS', { infer: true }),
+      15000,
+    );
     const corsOriginRaw = configService.get('CORS_ORIGIN', { infer: true });
     this.allowedOrigins = new Set(
       corsOriginRaw
@@ -74,6 +79,11 @@ export class RedisIoAdapter extends IoAdapter {
           callback(new Error('Origin not allowed by CORS'), false);
         },
         credentials: true,
+      },
+      maxHttpBufferSize: 64 * 1024,
+      connectionStateRecovery: {
+        maxDisconnectionDuration: this.recoveryWindowMs,
+        skipMiddlewares: false,
       },
       pingInterval: 10000,
       pingTimeout: 5000,

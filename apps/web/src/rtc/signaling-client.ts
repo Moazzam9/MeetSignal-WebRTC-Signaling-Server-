@@ -28,39 +28,69 @@ export interface SignalingHandlers {
   onKick?: (payload: KickEventPayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
+  onReconnecting?: (attempt: number) => void;
+  onReconnected?: (recovered: boolean) => void;
+  onReconnectFailed?: () => void;
 }
 
 export class SignalingClient {
   private socket: Socket | null = null;
+  private intentionalDisconnect = false;
+  private hasConnectedOnce = false;
 
   connect(auth: SignalingHandshakeAuth, handlers: SignalingHandlers): Promise<void> {
     this.disconnect();
+    this.intentionalDisconnect = false;
+    this.hasConnectedOnce = false;
 
     return new Promise<void>((resolve, reject) => {
       const socket = io(webEnv.VITE_API_URL, {
         auth,
         transports: ['websocket', 'polling'],
-        reconnection: false,
+        reconnection: true,
+        reconnectionAttempts: 8,
+        reconnectionDelay: 500,
+        reconnectionDelayMax: 4000,
+        timeout: 10000,
       });
 
       this.socket = socket;
 
-      const onConnect = () => {
-        socket.off('connect_error', onConnectError);
-        resolve();
-      };
-
-      const onConnectError = (err: Error) => {
-        socket.off('connect', onConnect);
-        socket.close();
-        if (this.socket === socket) {
-          this.socket = null;
+      const onInitialConnectError = (err: Error) => {
+        if (!this.hasConnectedOnce) {
+          socket.off('connect', onConnect);
+          socket.close();
+          if (this.socket === socket) {
+            this.socket = null;
+          }
+          reject(err);
         }
-        reject(err);
       };
 
-      socket.once('connect', onConnect);
-      socket.once('connect_error', onConnectError);
+      const onConnect = () => {
+        if (!this.hasConnectedOnce) {
+          this.hasConnectedOnce = true;
+          socket.off('connect_error', onInitialConnectError);
+          resolve();
+          return;
+        }
+        handlers.onReconnected?.(socket.recovered);
+      };
+
+      socket.on('connect', onConnect);
+      socket.on('connect_error', onInitialConnectError);
+
+      socket.io.on('reconnect_attempt', (attempt: number) => {
+        if (!this.intentionalDisconnect) {
+          handlers.onReconnecting?.(attempt);
+        }
+      });
+
+      socket.io.on('reconnect_failed', () => {
+        if (!this.intentionalDisconnect) {
+          handlers.onReconnectFailed?.();
+        }
+      });
 
       socket.on('peer-joined', (payload: PeerJoinedEventPayload) => {
         handlers.onPeerJoined?.(payload);
@@ -84,15 +114,36 @@ export class SignalingClient {
         handlers.onLock?.(payload);
       });
       socket.on('kick', (payload: KickEventPayload) => {
+        this.intentionalDisconnect = true;
         handlers.onKick?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
+        if (payload.code === 'DUPLICATE_SESSION') {
+          this.intentionalDisconnect = true;
+        }
         handlers.onError?.(payload);
       });
       socket.on('disconnect', (reason: string) => {
+        if (this.intentionalDisconnect) {
+          return;
+        }
+        if (reason === 'io client disconnect') {
+          return;
+        }
         handlers.onDisconnect?.(reason);
+        handlers.onReconnecting?.(1);
+        if (reason === 'io server disconnect') {
+          socket.connect();
+        }
       });
     });
+  }
+
+  reconnectNow(): void {
+    if (this.socket && !this.socket.connected) {
+      this.intentionalDisconnect = false;
+      this.socket.connect();
+    }
   }
 
   async joinRoom(roomSlug: string, passcode?: string): Promise<JoinAckPayload> {
@@ -170,6 +221,7 @@ export class SignalingClient {
 
   async leaveRoom(roomSlug: string): Promise<void> {
     if (!this.socket?.connected) return;
+    this.intentionalDisconnect = true;
     await this.socket.emitWithAck('leave', {
       v: SIGNALING_PROTOCOL_VERSION,
       roomSlug,
@@ -177,7 +229,9 @@ export class SignalingClient {
   }
 
   disconnect(): void {
+    this.intentionalDisconnect = true;
     if (this.socket) {
+      this.socket.io.removeAllListeners();
       this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;

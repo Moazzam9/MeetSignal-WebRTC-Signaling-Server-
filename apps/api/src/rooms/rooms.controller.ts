@@ -9,6 +9,7 @@ import {
   Query,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type {
   RoomInviteResponse,
   RoomJoinInfo,
@@ -47,6 +48,7 @@ export class RoomsController {
   }
 
   @AllowGuestInvite()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Get(':slug')
   async getJoinInfo(
     @Param('slug') slug: string,
@@ -57,6 +59,7 @@ export class RoomsController {
   }
 
   @AllowGuestInvite()
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   @Post(':slug/join')
   async joinRoom(
@@ -67,6 +70,7 @@ export class RoomsController {
     return this.roomsService.joinRoom(slug, user, dto);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post(':slug/invites')
   async createInvite(
     @Param('slug') slug: string,

@@ -27,6 +27,7 @@ interface PeerMeshEntry {
   remoteTracks: MediaStreamTrack[];
   pendingIceCandidates: IceCandidateInitPayload[];
   signalingChain: Promise<void>;
+  iceRestartTimer: number | null;
   dataChannel: RTCDataChannel | null;
   videoSender: RTCRtpSender | null;
   audioSender: RTCRtpSender | null;
@@ -51,8 +52,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:193
 
 /**
  * Full-mesh WebRTC peer connection manager implementing serialized Perfect Negotiation,
- * pre-description ICE candidate buffering, DataChannel text chat, track replacement for
- * screen sharing, and periodic getStats() quality scoring.
+ * automatic ICE restart on network loss, pre-description ICE candidate buffering,
+ * DataChannel text chat, track replacement for screen sharing, and periodic getStats() scoring.
  */
 export class WebRtcMeshManager {
   private readonly peers = new Map<string, PeerMeshEntry>();
@@ -117,6 +118,7 @@ export class WebRtcMeshManager {
       remoteTracks: [],
       pendingIceCandidates: [],
       signalingChain: Promise.resolve(),
+      iceRestartTimer: null,
       dataChannel: null,
       videoSender: null,
       audioSender: null,
@@ -174,10 +176,53 @@ export class WebRtcMeshManager {
     };
 
     pc.onconnectionstatechange = () => {
+      this.handleIceOrConnectionState(entry);
       void this.pollStats();
     };
 
+    pc.oniceconnectionstatechange = () => {
+      this.handleIceOrConnectionState(entry);
+    };
+
     this.peers.set(remotePeerId, entry);
+  }
+
+  syncActivePeers(activePeerIds: string[]): void {
+    const activeSet = new Set(activePeerIds);
+    for (const existingPeerId of [...this.peers.keys()]) {
+      if (!activeSet.has(existingPeerId)) {
+        this.removePeer(existingPeerId);
+      }
+    }
+    for (const peerId of activePeerIds) {
+      this.ensurePeer(peerId);
+    }
+  }
+
+  async restartIce(remotePeerId: string): Promise<void> {
+    const entry = this.peers.get(remotePeerId);
+    if (!entry) return;
+
+    await this.enqueueSignalingTask(entry, async () => {
+      this.clearIceRestartTimer(entry);
+      try {
+        entry.makingOffer = true;
+        if (typeof entry.pc.restartIce === 'function') {
+          entry.pc.restartIce();
+        }
+        const offer = await entry.pc.createOffer({ iceRestart: true });
+        await entry.pc.setLocalDescription(offer);
+        if (entry.pc.localDescription?.type === 'offer' && entry.pc.localDescription.sdp) {
+          this.callbacks.onOffer(entry.remotePeerId, entry.pc.localDescription.sdp);
+        }
+      } finally {
+        entry.makingOffer = false;
+      }
+    });
+  }
+
+  async restartIceAll(): Promise<void> {
+    await Promise.all([...this.peers.keys()].map((peerId) => this.restartIce(peerId)));
   }
 
   handleRemoteOffer(fromPeerId: string, sdp: string): Promise<void> {
@@ -303,6 +348,7 @@ export class WebRtcMeshManager {
   removePeer(remotePeerId: string): void {
     const entry = this.peers.get(remotePeerId);
     if (!entry) return;
+    this.clearIceRestartTimer(entry);
     entry.dataChannel?.close();
     entry.pc.close();
     this.peers.delete(remotePeerId);
@@ -315,6 +361,41 @@ export class WebRtcMeshManager {
     this.preSessionQueue.length = 0;
     for (const remotePeerId of [...this.peers.keys()]) {
       this.removePeer(remotePeerId);
+    }
+  }
+
+  private handleIceOrConnectionState(entry: PeerMeshEntry): void {
+    const iceState = entry.pc.iceConnectionState;
+    const connState = entry.pc.connectionState;
+
+    if (iceState === 'connected' || iceState === 'completed' || connState === 'connected') {
+      this.clearIceRestartTimer(entry);
+      return;
+    }
+
+    if (iceState === 'failed' || connState === 'failed') {
+      this.clearIceRestartTimer(entry);
+      void this.restartIce(entry.remotePeerId);
+      return;
+    }
+
+    if (
+      (iceState === 'disconnected' || connState === 'disconnected') &&
+      entry.iceRestartTimer === null
+    ) {
+      entry.iceRestartTimer = window.setTimeout(() => {
+        entry.iceRestartTimer = null;
+        if (this.peers.has(entry.remotePeerId)) {
+          void this.restartIce(entry.remotePeerId);
+        }
+      }, 1800);
+    }
+  }
+
+  private clearIceRestartTimer(entry: PeerMeshEntry): void {
+    if (entry.iceRestartTimer !== null) {
+      window.clearTimeout(entry.iceRestartTimer);
+      entry.iceRestartTimer = null;
     }
   }
 

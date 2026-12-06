@@ -417,6 +417,23 @@ export class SignalingService {
     };
   }
 
+  recoverSocket(socketId: string): { roomSlug: string; peerId: string } | null {
+    for (const room of this.rooms.values()) {
+      for (const peer of room.peersByPeerId.values()) {
+        if (peer.socketId === socketId && peer.state === 'reconnecting') {
+          peer.markConnected(socketId);
+          this.socketToPeer.set(socketId, { roomSlug: room.slug, peerId: peer.peerId });
+          this.logger.log(
+            { roomSlug: room.slug, peerId: peer.peerId, socketId },
+            'Recovered Socket.IO peer session',
+          );
+          return { roomSlug: room.slug, peerId: peer.peerId };
+        }
+      }
+    }
+    return null;
+  }
+
   touchSocket(socketId: string): void {
     const binding = this.socketToPeer.get(socketId);
     if (!binding) {
@@ -458,6 +475,14 @@ export class SignalingService {
 
   getActiveRoomCount(): number {
     return this.rooms.size;
+  }
+
+  getActivePeerCount(): number {
+    let total = 0;
+    for (const room of this.rooms.values()) {
+      total += room.peersByPeerId.size;
+    }
+    return total;
   }
 
   getRoomPeerCount(roomSlug: string): number {

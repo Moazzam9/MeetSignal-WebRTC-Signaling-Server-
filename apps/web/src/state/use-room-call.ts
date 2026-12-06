@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PeerInfo } from '@meetsignal/shared';
+import { fetchIceServers } from '../lib/rtc-api';
 import { captureScreenStream, stopMediaStream } from '../rtc/media-devices';
 import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-client';
 import {
@@ -9,9 +10,12 @@ import {
 } from '../rtc/webrtc-mesh';
 
 export type CallPhase = 'pre-join' | 'joining' | 'in-call' | 'left' | 'kicked';
+export type SignalingConnectionStatus = 'connected' | 'reconnecting' | 'lost';
 
 export interface RoomCallState {
   phase: CallPhase;
+  connectionStatus: SignalingConnectionStatus;
+  reconnectAttempt: number;
   selfPeer: PeerInfo | null;
   peers: PeerInfo[];
   remoteStreams: Record<string, MediaStream>;
@@ -39,6 +43,8 @@ export interface JoinCallParams {
 export function useRoomCall(roomSlug: string) {
   const [state, setState] = useState<RoomCallState>({
     phase: 'pre-join',
+    connectionStatus: 'connected',
+    reconnectAttempt: 0,
     selfPeer: null,
     peers: [],
     remoteStreams: {},
@@ -58,6 +64,9 @@ export function useRoomCall(roomSlug: string) {
   const meshRef = useRef<WebRtcMeshManager | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const lastJoinParamsRef = useRef<JoinCallParams | null>(null);
+  const phaseRef = useRef<CallPhase>('pre-join');
+  phaseRef.current = state.phase;
 
   const cleanupResources = useCallback(() => {
     meshRef.current?.destroy();
@@ -74,11 +83,87 @@ export function useRoomCall(roomSlug: string) {
     };
   }, [cleanupResources]);
 
+  useEffect(() => {
+    const handleOnline = () => {
+      if (phaseRef.current === 'in-call') {
+        signalingRef.current?.reconnectNow();
+        void meshRef.current?.restartIceAll();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
+  const resumeAfterReconnect = useCallback(async (recovered: boolean) => {
+    const mesh = meshRef.current;
+    const signaling = signalingRef.current;
+    const params = lastJoinParamsRef.current;
+    if (!mesh || !signaling || !params) {
+      return;
+    }
+
+    if (recovered) {
+      setState((prev) => ({
+        ...prev,
+        connectionStatus: 'connected',
+        reconnectAttempt: 0,
+        callError: null,
+      }));
+      await mesh.restartIceAll();
+      return;
+    }
+
+    try {
+      const ack = await signaling.joinRoom(params.roomSlug, params.passcode);
+      if (!ack.ok || !ack.self) {
+        throw new Error(ack.error?.message ?? 'Unable to resume room session');
+      }
+
+      const activePeers = ack.peers ?? [];
+      const activeIds = new Set(activePeers.map((p) => p.peerId));
+      mesh.setSessionContext(
+        ack.self.peerId,
+        localStreamRef.current,
+        screenStreamRef.current?.getVideoTracks()[0] ??
+          localStreamRef.current?.getVideoTracks()[0] ??
+          null,
+      );
+      mesh.syncActivePeers(activePeers.map((p) => p.peerId));
+
+      setState((prev) => ({
+        ...prev,
+        connectionStatus: 'connected',
+        reconnectAttempt: 0,
+        selfPeer: ack.self ?? prev.selfPeer,
+        peers: activePeers,
+        remoteStreams: Object.fromEntries(
+          Object.entries(prev.remoteStreams).filter(([id]) => activeIds.has(id)),
+        ),
+        locked: ack.locked ?? prev.locked,
+        callError: null,
+      }));
+
+      await mesh.restartIceAll();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unable to resume call';
+      setState((prev) => ({
+        ...prev,
+        connectionStatus: 'lost',
+        callError: message,
+      }));
+    }
+  }, []);
+
   const joinCall = useCallback(
     async (params: JoinCallParams) => {
+      lastJoinParamsRef.current = params;
       setState((prev) => ({
         ...prev,
         phase: 'joining',
+        connectionStatus: 'connected',
+        reconnectAttempt: 0,
         callError: null,
         kickedReason: null,
         audioMuted: params.audioMuted,
@@ -87,38 +172,55 @@ export function useRoomCall(roomSlug: string) {
 
       localStreamRef.current = params.localStream;
 
+      let iceServers: RTCIceServer[] | undefined;
+      try {
+        const rtcAuth =
+          'token' in params.auth
+            ? { accessToken: params.auth.token }
+            : { inviteToken: params.auth.inviteToken };
+        const iceConfig = await fetchIceServers(rtcAuth);
+        if (iceConfig.iceServers.length > 0) {
+          iceServers = iceConfig.iceServers;
+        }
+      } catch {
+        // Fall back to default STUN server configured in WebRtcMeshManager
+      }
+
       const signaling = new SignalingClient();
       signalingRef.current = signaling;
 
-      const mesh = new WebRtcMeshManager({
-        onOffer: (targetPeerId, sdp) => {
-          signaling.sendOffer(params.roomSlug, targetPeerId, sdp);
+      const mesh = new WebRtcMeshManager(
+        {
+          onOffer: (targetPeerId, sdp) => {
+            signaling.sendOffer(params.roomSlug, targetPeerId, sdp);
+          },
+          onAnswer: (targetPeerId, sdp) => {
+            signaling.sendAnswer(params.roomSlug, targetPeerId, sdp);
+          },
+          onIceCandidate: (targetPeerId, candidate) => {
+            signaling.sendIceCandidate(params.roomSlug, targetPeerId, candidate);
+          },
+          onRemoteStream: (remotePeerId, stream) => {
+            setState((prev) => ({
+              ...prev,
+              remoteStreams: { ...prev.remoteStreams, [remotePeerId]: stream },
+            }));
+          },
+          onDataChannelMessage: (message) => {
+            setState((prev) => ({
+              ...prev,
+              chatMessages: [...prev.chatMessages, message],
+            }));
+          },
+          onDataChannelStateChange: (openCount) => {
+            setState((prev) => ({ ...prev, dataChannelOpenCount: openCount }));
+          },
+          onQualityUpdate: (qualities) => {
+            setState((prev) => ({ ...prev, qualities }));
+          },
         },
-        onAnswer: (targetPeerId, sdp) => {
-          signaling.sendAnswer(params.roomSlug, targetPeerId, sdp);
-        },
-        onIceCandidate: (targetPeerId, candidate) => {
-          signaling.sendIceCandidate(params.roomSlug, targetPeerId, candidate);
-        },
-        onRemoteStream: (remotePeerId, stream) => {
-          setState((prev) => ({
-            ...prev,
-            remoteStreams: { ...prev.remoteStreams, [remotePeerId]: stream },
-          }));
-        },
-        onDataChannelMessage: (message) => {
-          setState((prev) => ({
-            ...prev,
-            chatMessages: [...prev.chatMessages, message],
-          }));
-        },
-        onDataChannelStateChange: (openCount) => {
-          setState((prev) => ({ ...prev, dataChannelOpenCount: openCount }));
-        },
-        onQualityUpdate: (qualities) => {
-          setState((prev) => ({ ...prev, qualities }));
-        },
-      });
+        iceServers,
+      );
       meshRef.current = mesh;
 
       const initialVideoTrack = params.localStream?.getVideoTracks()[0] ?? null;
@@ -202,12 +304,36 @@ export function useRoomCall(roomSlug: string) {
           onError: (payload) => {
             setState((prev) => ({ ...prev, callError: payload.message }));
           },
-          onDisconnect: (reason) => {
+          onDisconnect: () => {
             setState((prev) => {
               if (prev.phase !== 'in-call') return prev;
               return {
                 ...prev,
-                callError: `Signaling disconnected (${reason})`,
+                connectionStatus: 'reconnecting',
+                reconnectAttempt: Math.max(prev.reconnectAttempt, 1),
+              };
+            });
+          },
+          onReconnecting: (attempt) => {
+            setState((prev) => {
+              if (prev.phase !== 'in-call') return prev;
+              return {
+                ...prev,
+                connectionStatus: 'reconnecting',
+                reconnectAttempt: attempt,
+              };
+            });
+          },
+          onReconnected: (recovered) => {
+            void resumeAfterReconnect(recovered);
+          },
+          onReconnectFailed: () => {
+            setState((prev) => {
+              if (prev.phase !== 'in-call') return prev;
+              return {
+                ...prev,
+                connectionStatus: 'lost',
+                callError: 'Lost connection to signaling server',
               };
             });
           },
@@ -232,6 +358,8 @@ export function useRoomCall(roomSlug: string) {
         setState((prev) => ({
           ...prev,
           phase: 'in-call',
+          connectionStatus: 'connected',
+          reconnectAttempt: 0,
           selfPeer: ack.self ?? null,
           peers: initialPeers,
           locked: ack.locked ?? false,
@@ -243,13 +371,25 @@ export function useRoomCall(roomSlug: string) {
         setState((prev) => ({
           ...prev,
           phase: 'pre-join',
+          connectionStatus: 'connected',
+          reconnectAttempt: 0,
           callError: message,
         }));
         throw error;
       }
     },
-    [cleanupResources],
+    [cleanupResources, resumeAfterReconnect],
   );
+
+  const retryReconnect = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      connectionStatus: 'reconnecting',
+      reconnectAttempt: 1,
+      callError: null,
+    }));
+    signalingRef.current?.reconnectNow();
+  }, []);
 
   const leaveCall = useCallback(async () => {
     try {
@@ -261,6 +401,8 @@ export function useRoomCall(roomSlug: string) {
       setState((prev) => ({
         ...prev,
         phase: 'left',
+        connectionStatus: 'connected',
+        reconnectAttempt: 0,
         peers: [],
         remoteStreams: {},
         screenSharing: false,
@@ -279,7 +421,7 @@ export function useRoomCall(roomSlug: string) {
       try {
         signalingRef.current?.sendMuteState(roomSlug, nextMuted, prev.videoMuted);
       } catch {
-        // Ignore if not connected
+        // Ignore if temporarily disconnected
       }
       return {
         ...prev,
@@ -299,7 +441,7 @@ export function useRoomCall(roomSlug: string) {
       try {
         signalingRef.current?.sendMuteState(roomSlug, prev.audioMuted, nextMuted);
       } catch {
-        // Ignore if not connected
+        // Ignore if temporarily disconnected
       }
       return {
         ...prev,
@@ -392,6 +534,7 @@ export function useRoomCall(roomSlug: string) {
   return {
     state,
     joinCall,
+    retryReconnect,
     leaveCall,
     toggleAudio,
     toggleVideo,

@@ -25,6 +25,7 @@ export function RoomPage() {
   const {
     state: callState,
     joinCall,
+    retryReconnect,
     leaveCall,
     toggleAudio,
     toggleVideo,
@@ -266,6 +267,7 @@ export function RoomPage() {
         }}
         onKickPeer={kickPeer}
         onToggleLock={toggleLock}
+        onRetryReconnect={retryReconnect}
         {...(user && joinInfo.callerRole === 'HOST'
           ? { onCopyInvite: handleCopyInvite, onCloseRoom: handleCloseRoom }
           : {})}

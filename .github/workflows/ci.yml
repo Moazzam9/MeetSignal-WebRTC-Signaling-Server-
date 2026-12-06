@@ -70,5 +70,8 @@ jobs:
       - name: Seed database
         run: npm run seed
 
-      - name: Run tests
-        run: npm test
+      - name: Run API tests with coverage thresholds
+        run: npm run test:cov -w @meetsignal/api
+
+      - name: Run shared & web tests
+        run: npm run test -w @meetsignal/shared && npm run test -w @meetsignal/web

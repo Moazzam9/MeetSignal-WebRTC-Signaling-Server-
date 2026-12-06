@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SignInIcon, WarningCircleIcon } from '@phosphor-icons/react';
 import { FormField } from '../components/FormField';
 import { ApiClientError } from '../lib/api-client';
+import { sanitizeRedirectPath } from '../lib/auth-redirect';
 import { useAuth } from '../state/use-auth';
 
 interface LoginErrors {
@@ -14,7 +15,7 @@ export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirectTarget = searchParams.get('redirect') ?? '/';
+  const redirectTarget = sanitizeRedirectPath(searchParams.get('redirect'));
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -47,7 +48,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login({ email: email.trim(), password });
-      void navigate(redirectTarget.startsWith('/') ? redirectTarget : '/', { replace: true });
+      void navigate(redirectTarget, { replace: true });
     } catch (err: unknown) {
       const msg = err instanceof ApiClientError ? err.message : 'Unable to sign in right now';
       setServerError(msg);

@@ -10,6 +10,9 @@ import type { AccessTokenPayload } from './auth.constants';
 import type { LoginDto } from './dto/login.dto';
 import type { RegisterDto } from './dto/register.dto';
 
+const DUMMY_ARGON2ID_HASH =
+  '$argon2id$v=19$m=19456,t=2,p=1$GJ64+B72s37ICv8x3/ttSQ$/2MnIivAFLgUxogh2Szua8GitbY5buIP46I62MyyM8U';
+
 export interface RequestClientMeta {
   ipAddress?: string;
   userAgent?: string;
@@ -79,6 +82,7 @@ export class AuthService {
     });
 
     if (!user) {
+      await verifySecret(DUMMY_ARGON2ID_HASH, dto.password);
       throw new UnauthorizedException('Invalid email or password');
     }
 

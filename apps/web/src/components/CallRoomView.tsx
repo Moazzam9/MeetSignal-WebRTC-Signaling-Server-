@@ -1,5 +1,6 @@
 import { useEffect, useState, type SyntheticEvent } from 'react';
 import {
+  ArrowsClockwiseIcon,
   ChatCircleTextIcon,
   CheckIcon,
   CopyIcon,
@@ -15,6 +16,7 @@ import {
   VideoCameraIcon,
   VideoCameraSlashIcon,
   WarningCircleIcon,
+  WifiSlashIcon,
   XIcon,
 } from '@phosphor-icons/react';
 import type { PeerInfo } from '@meetsignal/shared';
@@ -35,6 +37,7 @@ interface CallRoomViewProps {
   onToggleLock: () => Promise<void>;
   onCopyInvite?: () => Promise<void>;
   onCloseRoom?: () => Promise<void>;
+  onRetryReconnect?: () => void;
 }
 
 type SidePanelTab = 'chat' | 'participants' | null;
@@ -53,6 +56,7 @@ export function CallRoomView({
   onToggleLock,
   onCopyInvite,
   onCloseRoom,
+  onRetryReconnect,
 }: CallRoomViewProps) {
   const [activeTab, setActiveTab] = useState<SidePanelTab>(null);
   const [chatDraft, setChatDraft] = useState('');
@@ -149,7 +153,66 @@ export function CallRoomView({
         </div>
       </div>
 
-      {callState.callError ? (
+      {callState.connectionStatus === 'reconnecting' ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mx-auto mt-3 flex w-full max-w-7xl items-center px-4 sm:px-6"
+        >
+          <div className="flex w-full items-center justify-between gap-3 rounded-lg border border-warning/60 bg-warning/15 px-4 py-2.5 text-sm text-foreground">
+            <div className="flex items-center gap-2.5">
+              <ArrowsClockwiseIcon
+                size={18}
+                weight="bold"
+                className="shrink-0 animate-spin text-warning"
+                aria-hidden="true"
+              />
+              <span>
+                Reconnecting to signaling server
+                {callState.reconnectAttempt > 0
+                  ? ` (attempt ${String(callState.reconnectAttempt)})`
+                  : ''}
+                ...
+              </span>
+            </div>
+            <span className="font-mono text-xs text-muted-foreground">Auto-resume active</span>
+          </div>
+        </div>
+      ) : null}
+
+      {callState.connectionStatus === 'lost' ? (
+        <div role="alert" className="mx-auto mt-3 flex w-full max-w-7xl items-center px-4 sm:px-6">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/60 bg-destructive/15 px-4 py-3 text-sm text-foreground">
+            <div className="flex items-center gap-2.5">
+              <WifiSlashIcon
+                size={18}
+                weight="bold"
+                className="shrink-0 text-destructive"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="font-semibold">Connection lost</p>
+                <p className="text-xs text-muted-foreground">
+                  Automatic signaling retries stopped. Reconnect to resume your call and restart ICE
+                  media paths.
+                </p>
+              </div>
+            </div>
+            {onRetryReconnect ? (
+              <button
+                type="button"
+                onClick={onRetryReconnect}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
+              >
+                <ArrowsClockwiseIcon size={16} weight="bold" aria-hidden="true" />
+                <span>Retry Connection</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {callState.callError && callState.connectionStatus !== 'lost' ? (
         <div
           role="alert"
           className="mx-auto mt-3 flex w-full max-w-7xl items-center gap-2 px-4 sm:px-6"

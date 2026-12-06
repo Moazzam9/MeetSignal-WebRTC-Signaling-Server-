@@ -7,8 +7,9 @@ import { RedisIoAdapter } from './signaling/redis-io.adapter';
 
 async function bootstrap(): Promise<void> {
   // NestFactory.create types options against class NestApplicationContextOptions
+  // Disable built-in bodyParser so configureApp enforces strict 32KB JSON payload bounds
   // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule, { bufferLogs: true, bodyParser: false });
   const logger = app.get(Logger);
   app.useLogger(logger);
 

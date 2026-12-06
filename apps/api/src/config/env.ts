@@ -28,6 +28,23 @@ const booleanStringSchema = (defaultVal: boolean) =>
       return typeof val === 'boolean' ? val : val === 'true';
     });
 
+const optionalSecretSchema = (minLen: number) =>
+  z
+    .string()
+    .trim()
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : undefined))
+    .refine(
+      (val) => val === undefined || val.length >= minLen,
+      `must be at least ${String(minLen)} characters long when set`,
+    );
+
+const optionalCsvSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((val) => (val && val.length > 0 ? val : undefined));
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -55,6 +72,11 @@ export const envSchema = z.object({
   SIGNALING_CLEANUP_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(10000),
   SIGNALING_RATE_LIMIT_MAX: z.coerce.number().int().min(3).max(500).default(30),
   SIGNALING_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(250).max(60000).default(5000),
+  STUN_URLS: z.string().trim().min(1).default('stun:stun.l.google.com:19302'),
+  TURN_URLS: optionalCsvSchema,
+  TURN_SECRET: optionalSecretSchema(16),
+  TURN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(600),
+  METRICS_TOKEN: optionalSecretSchema(16),
 });
 
 export interface EnvConfig {
@@ -78,6 +100,11 @@ export interface EnvConfig {
   SIGNALING_CLEANUP_INTERVAL_MS: number;
   SIGNALING_RATE_LIMIT_MAX: number;
   SIGNALING_RATE_LIMIT_WINDOW_MS: number;
+  STUN_URLS: string;
+  TURN_URLS?: string | undefined;
+  TURN_SECRET?: string | undefined;
+  TURN_TTL_SECONDS: number;
+  METRICS_TOKEN?: string | undefined;
 }
 
 /**

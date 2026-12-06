@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallRoomView } from './components/CallRoomView';
+import { sanitizeRedirectPath } from './lib/auth-redirect';
 import { LoginPage } from './pages/LoginPage';
 import { StatusPage } from './pages/StatusPage';
 import { scoreConnectionQuality, WebRtcMeshManager } from './rtc/webrtc-mesh';
@@ -99,6 +100,8 @@ describe('StatusPage & WebRTC helpers', () => {
         localStream={null}
         callState={{
           phase: 'in-call',
+          connectionStatus: 'connected',
+          reconnectAttempt: 0,
           selfPeer: {
             peerId: 'peer-host',
             displayName: 'Moazzam',
@@ -218,5 +221,147 @@ describe('StatusPage & WebRTC helpers', () => {
       globalThis.RTCPeerConnection = OriginalRtc;
       globalThis.MediaStream = OriginalMediaStream;
     }
+  });
+
+  it('triggers ICE restart offers on restartIceAll() and renders reconnecting/lost call UI states', async () => {
+    const fakePc = {
+      signalingState: 'stable',
+      connectionState: 'disconnected',
+      iceConnectionState: 'disconnected',
+      localDescription: { type: 'offer', sdp: 'v=0\r\no=- ice-restart-1\r\n' },
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({
+        readyState: 'open',
+        send: vi.fn(),
+        close: vi.fn(),
+      })),
+      createOffer: vi.fn(() =>
+        Promise.resolve({ type: 'offer', sdp: 'v=0\r\no=- ice-restart-1\r\n' }),
+      ),
+      restartIce: vi.fn(),
+      setRemoteDescription: vi.fn(() => Promise.resolve(undefined)),
+      setLocalDescription: vi.fn(() => Promise.resolve(undefined)),
+      addIceCandidate: vi.fn(() => Promise.resolve(undefined)),
+      getStats: vi.fn(() => Promise.resolve(new Map())),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(() => ({
+      getTracks: () => [],
+      getAudioTracks: () => [],
+      getVideoTracks: () => [],
+      addTrack: vi.fn(),
+    })) as unknown as typeof MediaStream;
+
+    try {
+      const onOffer = vi.fn();
+      const mesh = new WebRtcMeshManager({
+        onOffer,
+        onAnswer: vi.fn(),
+        onIceCandidate: vi.fn(),
+        onRemoteStream: vi.fn(),
+        onDataChannelMessage: vi.fn(),
+        onDataChannelStateChange: vi.fn(),
+        onQualityUpdate: vi.fn(),
+      });
+      mesh.setSessionContext('peer-a', null, null);
+      mesh.ensurePeer('peer-b');
+
+      await mesh.restartIceAll();
+      expect(fakePc.restartIce).toHaveBeenCalledTimes(1);
+      expect(fakePc.createOffer).toHaveBeenCalledWith({ iceRestart: true });
+      expect(onOffer).toHaveBeenCalledWith('peer-b', 'v=0\r\no=- ice-restart-1\r\n');
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
+
+    const onRetryReconnect = vi.fn();
+    const { rerender } = render(
+      <CallRoomView
+        roomTitle="Sync"
+        roomSlug="sync-1"
+        localStream={null}
+        callState={{
+          phase: 'in-call',
+          connectionStatus: 'reconnecting',
+          reconnectAttempt: 3,
+          selfPeer: null,
+          peers: [],
+          remoteStreams: {},
+          qualities: {},
+          chatMessages: [],
+          dataChannelOpenCount: 0,
+          locked: false,
+          audioMuted: false,
+          videoMuted: false,
+          screenSharing: false,
+          screenStream: null,
+          callError: null,
+          kickedReason: null,
+        }}
+        onToggleAudio={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onToggleScreenShare={vi.fn(() => Promise.resolve(undefined))}
+        onSendChat={vi.fn(() => true)}
+        onLeave={vi.fn(() => Promise.resolve(undefined))}
+        onKickPeer={vi.fn(() => Promise.resolve(undefined))}
+        onToggleLock={vi.fn(() => Promise.resolve(undefined))}
+        onRetryReconnect={onRetryReconnect}
+      />,
+    );
+
+    expect(screen.getByText(/Reconnecting to signaling server \(attempt 3\)/i)).toBeInTheDocument();
+
+    rerender(
+      <CallRoomView
+        roomTitle="Sync"
+        roomSlug="sync-1"
+        localStream={null}
+        callState={{
+          phase: 'in-call',
+          connectionStatus: 'lost',
+          reconnectAttempt: 8,
+          selfPeer: null,
+          peers: [],
+          remoteStreams: {},
+          qualities: {},
+          chatMessages: [],
+          dataChannelOpenCount: 0,
+          locked: false,
+          audioMuted: false,
+          videoMuted: false,
+          screenSharing: false,
+          screenStream: null,
+          callError: 'Lost connection',
+          kickedReason: null,
+        }}
+        onToggleAudio={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onToggleScreenShare={vi.fn(() => Promise.resolve(undefined))}
+        onSendChat={vi.fn(() => true)}
+        onLeave={vi.fn(() => Promise.resolve(undefined))}
+        onKickPeer={vi.fn(() => Promise.resolve(undefined))}
+        onToggleLock={vi.fn(() => Promise.resolve(undefined))}
+        onRetryReconnect={onRetryReconnect}
+      />,
+    );
+
+    expect(screen.getByText('Connection lost')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Connection' }));
+    expect(onRetryReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('sanitizes redirect targets against open redirects', () => {
+    expect(sanitizeRedirectPath('/rooms/abc-123?invite=xyz')).toBe('/rooms/abc-123?invite=xyz');
+    expect(sanitizeRedirectPath('//evil.com/phish')).toBe('/');
+    expect(sanitizeRedirectPath('/\\evil.com')).toBe('/');
+    expect(sanitizeRedirectPath('https://evil.com')).toBe('/');
+    expect(sanitizeRedirectPath(null)).toBe('/');
   });
 });
