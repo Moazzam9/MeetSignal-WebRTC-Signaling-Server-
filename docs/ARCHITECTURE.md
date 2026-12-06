@@ -6,9 +6,9 @@ MeetSignal is a full-mesh WebRTC video-room platform (`<= 4` participants per ro
 
 ## High-Level Component Topology
 
-- **API & Signaling Service (`apps/api`):** NestJS + Express HTTP endpoints (`/auth`, `/rooms`, `/rtc/ice-servers`, `/health`, `/ready`, `/metrics`) plus Socket.IO WebSocket gateway (`SignalingGateway` / `SignalingService`) enforcing versioned `v: 1` signaling payloads, session state transitions (`connecting -> connected -> reconnecting -> closed`), and room capacity caps (`MAX_ROOM_PARTICIPANTS = 4`).
+- **API & Signaling Service (`apps/api`):** NestJS + Express HTTP endpoints (`/auth`, `/rooms`, `/rtc/ice-servers`, `/rtc/telemetry`, `/health`, `/ready`, `/metrics`) plus Socket.IO WebSocket gateway (`SignalingGateway` / `SignalingService`) enforcing versioned `v: 1` signaling payloads, session state transitions (`connecting -> connected -> reconnecting -> closed`), bounded in-memory room chat history (`ROOM_CHAT_HISTORY_LIMIT = 50`), and room capacity caps (`MAX_ROOM_PARTICIPANTS = 4`).
 - **Persistence (`Prisma` + Neon PostgreSQL):** Durable storage for `User`, `RefreshToken` (token family rotation/revocation), `Room`, and `RoomMember`.
-- **Web Client (`apps/web`):** React + Tailwind design-token UI layered cleanly over `SignalingClient` (Socket.IO transport with reconnect token refresh), `WebRtcMeshManager` (Perfect Negotiation, ICE buffering, `replaceTrack` screen sharing, `meetsignal-chat` DataChannel, `getStats()` scoring), and `useRoomCall`.
+- **Web Client (`apps/web`):** React + Tailwind design-token UI layered cleanly over `SignalingClient` (Socket.IO transport with reconnect token refresh & offline handling), `WebRtcMeshManager` (Perfect Negotiation, ICE buffering, adaptive `RTCRtpSender` bitrate control, `replaceTrack` screen sharing & device switching, `setSinkId` output selection, remote track teardown handling, automatic/manual TURN relay fallback, `meetsignal-chat` DataChannel + server history convergence, `getStats()` diagnostics & quality scoring), and `useRoomCall`.
 - **Media Plane (P2P + External STUN/TURN):** Audio, video, screen share, and DataChannel text flow peer-to-peer between browsers using STUN and time-limited HMAC TURN credentials issued by `/rtc/ice-servers`; no media passes through the backend.
 
 ---
@@ -24,12 +24,11 @@ MeetSignal is a full-mesh WebRTC video-room platform (`<= 4` participants per ro
 
 ---
 
-## Future Work (Deferred from Stage 5C Audit)
+## Future Work (Remaining Deferred Items)
 
-- **Distributed multi-instance signaling state:** Move `SignalingService.rooms`, `socketToPeer`, `kickedKeys`, `locked`, atomic Lua `MAX_ROOM_PARTICIPANTS = 4` admission checks, and `SocketRateLimiter` sliding windows into Redis when `REDIS_URL` is configured.
+- **Distributed multi-instance signaling state:** Move `SignalingService.rooms`, `socketToPeer`, `kickedKeys`, `locked`, atomic Lua `MAX_ROOM_PARTICIPANTS = 4` admission checks, bounded room chat history, and `SocketRateLimiter` sliding windows into Redis when `REDIS_URL` is configured.
 - **WS `join` DB latency tuning:** Remove synchronous DB `roomMember.upsert` blocking from the Socket.IO `join` path (run membership persistence asynchronously or coalesce via short-lived room metadata cache invalidated on `closeRoom`, targeting `< 50ms` p95 join latency vs. `736ms` measured under burst).
 - **Persistent host kick / lock state & guest kick evasion hardening:** Persist room lock and kicked user/invite identifiers in DB/Redis across empty-room sweeps and restarts, and key guest kicks beyond editable `guestName` (e.g., per-invite `jti` revocation or signed guest session IDs).
-- **Complete Prometheus instrumentation & cardinality guard:** Instrument `chat`, `mute-state`, `lock`, `kick`, and `leave` WS handlers in `SignalingGateway`, and normalize unmatched HTTP 404 paths in `app.setup.ts` to `'unmatched'` to prevent Prometheus series explosion.
-- **Reconnection peer presence & client resilience polish:** Broadcast transient `reconnecting` / `resumed` peer states to room participants, handle remote `track.onended`/`onmute` teardown in `VideoTile`, add speaker (`setSinkId`) + `devicechange` listeners in `DeviceCheckPanel`, and enforce adaptive `RTCRtpSender.setParameters()` bitrates in 4-way meshes.
-- **Browser reconnect E2E & frontend coverage gates:** Add Playwright chaos E2E (`setOffline` + WebSocket drop recovery and live coturn relay verification) plus `@vitest/coverage-v8` thresholds in `apps/web/vite.config.ts` and `.github/workflows/ci.yml`.
-- **Protocol & cross-origin refinements:** Converge DataChannel vs. WS `chat` history semantics, support optional cross-site `sameSite=none` refresh cookie flags when API and web use distinct domains, and add optional idempotency deduplication on duplicate SDP offers.
+- **Remaining Prometheus instrumentation & cardinality guard:** Instrument `chat-history`, `mute-state`, `lock`, `kick`, and `leave` WS latency histograms in `SignalingGateway`, and normalize unmatched HTTP 404 paths in `app.setup.ts` to `'unmatched'` to prevent Prometheus series explosion.
+- **Transient peer presence broadcast & live coturn E2E:** Broadcast transient `reconnecting` / `resumed` peer states to room participants and run an automated CI E2E job against a live `coturn` relay container (`iceTransportPolicy: 'relay'`).
+- **Cross-origin & offer idempotency refinements:** Support optional cross-site `sameSite=none` refresh cookie flags when API and web use distinct domains, and add optional idempotency deduplication on duplicate SDP offers.

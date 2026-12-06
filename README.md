@@ -92,14 +92,27 @@ npm run dev
 
 ## Workspace Scripts
 
-| Command                  | Description                                                          |
-| ------------------------ | -------------------------------------------------------------------- |
-| `npm run dev`            | Run `apps/api` and `apps/web` concurrently in watch mode             |
-| `npm run build`          | Build `@meetsignal/shared`, `@meetsignal/api`, and `@meetsignal/web` |
-| `npm run lint`           | Run ESLint across all workspaces                                     |
-| `npm run format:check`   | Check formatting with Prettier                                       |
-| `npm run typecheck`      | Run strict TypeScript checks (`tsc --noEmit`) across all workspaces  |
-| `npm test`               | Run Vitest (`shared`, `web`) and Jest (`api`) test suites            |
-| `npm run migrate`        | Create/apply Prisma migrations in development (`prisma migrate dev`) |
-| `npm run migrate:deploy` | Apply committed Prisma migrations (`prisma migrate deploy`)          |
-| `npm run seed`           | Run idempotent Prisma database seed                                  |
+| Command                               | Description                                                          |
+| ------------------------------------- | -------------------------------------------------------------------- |
+| `npm run dev`                         | Run `apps/api` and `apps/web` concurrently in watch mode             |
+| `npm run build`                       | Build `@meetsignal/shared`, `@meetsignal/api`, and `@meetsignal/web` |
+| `npm run lint`                        | Run ESLint across all workspaces                                     |
+| `npm run format:check`                | Check formatting with Prettier                                       |
+| `npm run typecheck`                   | Run strict TypeScript checks (`tsc --noEmit`) across all workspaces  |
+| `npm test`                            | Run Vitest (`shared`, `web`) and Jest (`api`) test suites            |
+| `npm run test:cov -w @meetsignal/api` | Run API Jest tests and enforce coverage thresholds                   |
+| `npm run test:cov -w @meetsignal/web` | Run Web Vitest tests and enforce `@vitest/coverage-v8` thresholds    |
+| `npm run test:e2e -w @meetsignal/web` | Run two-browser Playwright WebRTC & offline-reconnect E2E tests      |
+| `npm run migrate`                     | Create/apply Prisma migrations in development (`prisma migrate dev`) |
+| `npm run migrate:deploy`              | Apply committed Prisma migrations (`prisma migrate deploy`)          |
+| `npm run seed`                        | Run idempotent Prisma database seed                                  |
+
+---
+
+## Media, Resilience & Diagnostics Features
+
+- **Remote Track Teardown:** Handles remote `ended`, `mute`, `unmute`, and `removetrack` events to surface accurate fallback states (`Camera off / connection issue`).
+- **TURN Relay Fallback & Candidate Visibility:** Displays active ICE candidate type (`host`, `srflx`, `relay`) per peer tile, surfaces unconfigured TURN notices, automatically switches to `iceTransportPolicy: 'relay'` on direct ICE failure when TURN is available, and offers a manual **Force Relay** control.
+- **Adaptive Mesh Bitrate Control:** Hysteresis-protected `AdaptiveBitrateController` scales outbound video bitrate via `RTCRtpSender.setParameters()` (~1200 kbps 2 peers, ~500 kbps 3 peers, ~250 kbps 4 peers) and steps down/up cleanly under sustained packet loss or high RTT.
+- **Call Diagnostics & Hot-Plug Devices:** Per-peer diagnostics drawer (RTT, packet loss, jitter, bitrate, resolution, candidate type, ICE/connection state) with downloadable JSON snapshot; `devicechange` hot-plug refresh, live `replaceTrack` mic/camera switching without renegotiation, and speaker (`setSinkId`) selection with unsupported-browser fallback.
+- **Chat Convergence & Client Telemetry:** Live WebRTC DataChannel delivery combined with authorized, rate-limited bounded room chat history (`ROOM_CHAT_HISTORY_LIMIT = 50`) plus authenticated `POST /rtc/telemetry` reporting into Prometheus `meetsignal_client_webrtc_errors_total`.

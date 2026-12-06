@@ -233,6 +233,18 @@ test.describe('MeetSignal Stage 4 Two-Browser WebRTC Call E2E', () => {
       await hostPage.getByRole('button', { name: 'Stop screen share' }).click();
       await expect(hostPage.getByText('Sharing')).toHaveCount(0);
 
+      // 8b. Verify Call Diagnostics & Media Devices side panels render live data
+      await hostPage.getByRole('button', { name: 'Toggle diagnostics panel' }).click();
+      await expect(hostPage.getByText('Call Diagnostics')).toBeVisible();
+      await expect(hostPage.locator('[data-testid^="diagnostics-peer-"]').first()).toBeVisible();
+      await expect(hostPage.getByRole('button', { name: 'Download JSON Snapshot' })).toBeVisible();
+
+      await hostPage.getByRole('button', { name: 'Toggle device settings panel' }).click();
+      await expect(hostPage.getByText('Media Devices')).toBeVisible();
+      await expect(hostPage.getByLabel('Microphone', { exact: true })).toBeVisible();
+      await expect(hostPage.getByLabel('Camera', { exact: true })).toBeVisible();
+      await hostPage.getByRole('button', { name: 'Close side panel' }).click();
+
       // 9. Verify responsive layout and capture screenshots at 375px, 768px, 1024px, 1440px
       for (const vp of VIEWPORTS) {
         await hostPage.setViewportSize({ width: vp.width, height: vp.height });
