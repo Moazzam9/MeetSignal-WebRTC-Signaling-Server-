@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+coverage/
+.agents/
+design-system/
+*.tsbuildinfo
+package-lock.json
+apps/api/prisma/migrations/

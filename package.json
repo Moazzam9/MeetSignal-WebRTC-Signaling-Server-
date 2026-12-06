@@ -1,0 +1,41 @@
+{
+  "name": "meetsignal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MeetSignal WebRTC video-room platform monorepo",
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,green \"npm run dev -w @meetsignal/api\" \"npm run dev -w @meetsignal/web\"",
+    "build": "npm run build -w @meetsignal/shared && npm run build -w @meetsignal/api && npm run build -w @meetsignal/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "npm run typecheck -w @meetsignal/shared && npm run typecheck -w @meetsignal/api && npm run typecheck -w @meetsignal/web",
+    "test": "npm run test -w @meetsignal/shared && npm run test -w @meetsignal/api && npm run test -w @meetsignal/web",
+    "migrate": "npm run migrate -w @meetsignal/api",
+    "migrate:deploy": "npm run migrate:deploy -w @meetsignal/api",
+    "prisma:generate": "npm run prisma:generate -w @meetsignal/api",
+    "seed": "npm run seed -w @meetsignal/api",
+    "postinstall": "npm run prisma:generate -w @meetsignal/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^20.17.24",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.22.0",
+    "eslint-config-prettier": "^10.1.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^17.15.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1"
+  }
+}
