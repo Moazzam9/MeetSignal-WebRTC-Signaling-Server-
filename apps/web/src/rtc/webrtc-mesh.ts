@@ -1,4 +1,5 @@
 import type { IceCandidateInitPayload } from '@meetsignal/shared';
+import { AdaptiveBitrateController } from './bitrate-controller';
 
 export type QualityTier = 'connecting' | 'excellent' | 'good' | 'fair' | 'poor';
 export type CandidateType = 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown';
@@ -8,7 +9,12 @@ export interface PeerQualitySnapshot {
   tier: QualityTier;
   rttMs: number | null;
   packetLossPct: number | null;
+  jitterMs: number | null;
+  bitrateKbps: number | null;
+  resolution: string | null;
+  targetBitrateKbps: number | null;
   connectionState: RTCPeerConnectionState;
+  iceConnectionState: RTCIceConnectionState;
   candidateType: CandidateType | null;
 }
 
@@ -48,6 +54,7 @@ interface PeerMeshEntry {
   dataChannel: RTCDataChannel | null;
   videoSender: RTCRtpSender | null;
   audioSender: RTCRtpSender | null;
+  lastStatsSample: { timestampMs: number; totalBytes: number } | null;
 }
 
 type BufferedSignalEvent =
@@ -77,6 +84,7 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:193
 export class WebRtcMeshManager {
   private readonly peers = new Map<string, PeerMeshEntry>();
   private readonly preSessionQueue: BufferedSignalEvent[] = [];
+  private readonly bitrateController = new AdaptiveBitrateController();
   private readonly statsTimer: number;
   private localStream: MediaStream | null = null;
   private activeVideoTrack: MediaStreamTrack | null = null;
@@ -150,6 +158,7 @@ export class WebRtcMeshManager {
       dataChannel: null,
       videoSender: null,
       audioSender: null,
+      lastStatsSample: null,
     };
 
     const audioTrack = this.localStream?.getAudioTracks()[0] ?? null;
@@ -467,6 +476,7 @@ export class WebRtcMeshManager {
   destroy(): void {
     window.clearInterval(this.statsTimer);
     this.preSessionQueue.length = 0;
+    this.bitrateController.reset();
     for (const remotePeerId of [...this.peers.keys()]) {
       this.removePeer(remotePeerId);
     }
@@ -612,10 +622,17 @@ export class WebRtcMeshManager {
 
   private async pollStats(): Promise<void> {
     const snapshots: Record<string, PeerQualitySnapshot> = {};
+    const connectedLossValues: number[] = [];
+    const connectedRttValues: number[] = [];
+    const videoSenders: RTCRtpSender[] = [];
 
     await Promise.all(
       [...this.peers.entries()].map(async ([peerId, entry]) => {
         const connectionState = entry.pc.connectionState;
+        const iceConnectionState = entry.pc.iceConnectionState;
+        if (entry.videoSender) {
+          videoSenders.push(entry.videoSender);
+        }
         if (connectionState !== 'connected') {
           snapshots[peerId] = {
             tier:
@@ -624,7 +641,12 @@ export class WebRtcMeshManager {
                 : 'connecting',
             rttMs: null,
             packetLossPct: null,
+            jitterMs: null,
+            bitrateKbps: null,
+            resolution: null,
+            targetBitrateKbps: null,
             connectionState,
+            iceConnectionState,
             candidateType: null,
           };
           return;
@@ -635,13 +657,18 @@ export class WebRtcMeshManager {
           const statsAccum: {
             rttMs: number | null;
             nominatedLocalCandidateId: string | null;
+            jitterMs: number | null;
+            resolution: string | null;
           } = {
             rttMs: null,
             nominatedLocalCandidateId: null,
+            jitterMs: null,
+            resolution: null,
           };
           const localCandidates = new Map<string, CandidateType>();
           let packetsLost = 0;
           let packetsReceived = 0;
+          let totalBytes = 0;
 
           stats.forEach((report: Record<string, unknown>) => {
             if (report['type'] === 'local-candidate' && typeof report['id'] === 'string') {
@@ -674,8 +701,41 @@ export class WebRtcMeshManager {
               if (typeof report['packetsReceived'] === 'number') {
                 packetsReceived += report['packetsReceived'];
               }
+              if (typeof report['bytesReceived'] === 'number') {
+                totalBytes += report['bytesReceived'];
+              }
+              if (typeof report['jitter'] === 'number') {
+                const candidateJitter = Math.round(report['jitter'] * 10000) / 10;
+                statsAccum.jitterMs =
+                  statsAccum.jitterMs === null
+                    ? candidateJitter
+                    : Math.max(statsAccum.jitterMs, candidateJitter);
+              }
+              if (
+                typeof report['frameWidth'] === 'number' &&
+                typeof report['frameHeight'] === 'number' &&
+                report['frameWidth'] > 0 &&
+                report['frameHeight'] > 0
+              ) {
+                statsAccum.resolution = `${String(report['frameWidth'])}x${String(report['frameHeight'])}`;
+              }
+            }
+            if (report['type'] === 'outbound-rtp' && typeof report['bytesSent'] === 'number') {
+              totalBytes += report['bytesSent'];
             }
           });
+
+          const nowMs = Date.now();
+          let bitrateKbps: number | null = null;
+          if (entry.lastStatsSample && totalBytes >= entry.lastStatsSample.totalBytes) {
+            const elapsedMs = nowMs - entry.lastStatsSample.timestampMs;
+            if (elapsedMs > 200) {
+              bitrateKbps = Math.round(
+                ((totalBytes - entry.lastStatsSample.totalBytes) * 8) / elapsedMs,
+              );
+            }
+          }
+          entry.lastStatsSample = { timestampMs: nowMs, totalBytes };
 
           const totalPackets = packetsLost + packetsReceived;
           const packetLossPct =
@@ -685,11 +745,21 @@ export class WebRtcMeshManager {
               ? (localCandidates.get(statsAccum.nominatedLocalCandidateId) ?? 'unknown')
               : null;
 
+          connectedLossValues.push(packetLossPct);
+          if (statsAccum.rttMs !== null) {
+            connectedRttValues.push(statsAccum.rttMs);
+          }
+
           snapshots[peerId] = {
             tier: scoreConnectionQuality(statsAccum.rttMs, packetLossPct),
             rttMs: statsAccum.rttMs,
             packetLossPct,
+            jitterMs: statsAccum.jitterMs,
+            bitrateKbps,
+            resolution: statsAccum.resolution,
+            targetBitrateKbps: null,
             connectionState,
+            iceConnectionState,
             candidateType,
           };
         } catch {
@@ -697,12 +767,32 @@ export class WebRtcMeshManager {
             tier: 'good',
             rttMs: null,
             packetLossPct: null,
+            jitterMs: null,
+            bitrateKbps: null,
+            resolution: null,
+            targetBitrateKbps: null,
             connectionState,
+            iceConnectionState,
             candidateType: null,
           };
         }
       }),
     );
+
+    if (videoSenders.length > 0 && connectedLossValues.length > 0) {
+      const decision = this.bitrateController.evaluate({
+        totalPeers: 1 + this.peers.size,
+        maxPacketLossPct: Math.max(...connectedLossValues),
+        maxRttMs: connectedRttValues.length > 0 ? Math.max(...connectedRttValues) : null,
+      });
+      await this.bitrateController.applyToSenders(videoSenders, decision.targetBitrateBps);
+      const targetKbps = Math.round(decision.targetBitrateBps / 1000);
+      for (const snap of Object.values(snapshots)) {
+        if (snap.connectionState === 'connected') {
+          snap.targetBitrateKbps = targetKbps;
+        }
+      }
+    }
 
     this.callbacks.onQualityUpdate(snapshots);
   }

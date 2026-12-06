@@ -322,7 +322,12 @@ describe('WebRtcMeshManager TURN relay mode & candidate-type inspection (Stage 5
           tier: 'excellent',
           rttMs: 45,
           packetLossPct: 0,
+          jitterMs: 2.1,
+          bitrateKbps: 900,
+          resolution: '1280x720',
+          targetBitrateKbps: 1200,
           connectionState: 'connected',
+          iceConnectionState: 'connected',
           candidateType: 'relay',
         }}
       />,
