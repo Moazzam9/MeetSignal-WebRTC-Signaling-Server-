@@ -127,6 +127,12 @@ export function validateEnv(rawEnv: Record<string, unknown>): EnvConfig {
     throw new Error('Invalid environment configuration: COOKIE_SECURE: must be "true" or "false"');
   }
 
+  if (parsed.data.NODE_ENV === 'production' && !parsed.data.METRICS_TOKEN) {
+    throw new Error(
+      'Invalid environment configuration: METRICS_TOKEN: must be set when NODE_ENV is production',
+    );
+  }
+
   return {
     ...parsed.data,
     COOKIE_SECURE: cookieSecureParsed.data,

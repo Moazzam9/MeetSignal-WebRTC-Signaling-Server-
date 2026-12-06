@@ -382,8 +382,11 @@ describe('Stage 5 Resilience & Hardening (HTTP + Socket.IO)', () => {
     expect(metricsRes.text).toContain('meetsignal_http_requests_total');
   });
 
-  it('protects /metrics with METRICS_TOKEN when configured', async () => {
-    await bootApp({ METRICS_TOKEN: 'prom-metrics-secret-token-1234' });
+  it('protects /metrics with METRICS_TOKEN when configured and enforces throttling', async () => {
+    await bootApp({
+      METRICS_TOKEN: 'prom-metrics-secret-token-1234',
+      THROTTLE_LIMIT: '100',
+    });
 
     await request(httpServer).get('/metrics').expect(401);
     await request(httpServer)
@@ -395,5 +398,17 @@ describe('Stage 5 Resilience & Hardening (HTTP + Socket.IO)', () => {
       .set('Authorization', 'Bearer prom-metrics-secret-token-1234')
       .expect(200);
     expect(okRes.text).toContain('meetsignal_active_rooms 0');
+
+    let hitMetrics429 = false;
+    for (let i = 0; i < 35; i += 1) {
+      const res = await request(httpServer)
+        .get('/metrics')
+        .set('Authorization', 'Bearer prom-metrics-secret-token-1234');
+      if (res.status === 429) {
+        hitMetrics429 = true;
+        break;
+      }
+    }
+    expect(hitMetrics429).toBe(true);
   });
 });

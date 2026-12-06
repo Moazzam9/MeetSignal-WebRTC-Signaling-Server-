@@ -28,8 +28,16 @@ describe('validateEnv', () => {
   });
 
   it('defaults COOKIE_SECURE to true in production', () => {
-    const config = validateEnv({ ...validBase, NODE_ENV: 'production' });
+    const config = validateEnv({
+      ...validBase,
+      NODE_ENV: 'production',
+      METRICS_TOKEN: 'prod-metrics-secret-token-1234',
+    });
     expect(config.COOKIE_SECURE).toBe(true);
+  });
+
+  it('throws in production when METRICS_TOKEN is missing', () => {
+    expect(() => validateEnv({ ...validBase, NODE_ENV: 'production' })).toThrow(/METRICS_TOKEN/);
   });
 
   it('treats an empty REDIS_URL as undefined', () => {

@@ -1,13 +1,13 @@
 import { Controller, Get, Header, Headers, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { SkipThrottle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { timingSafeEqual } from 'node:crypto';
 import { Public } from '../auth/decorators/public.decorator';
 import type { EnvConfig } from '../config/env';
 import { MetricsService } from './metrics.service';
 
 @Public()
-@SkipThrottle()
+@Throttle({ default: { limit: 30, ttl: 60000 } })
 @Controller()
 export class MetricsController {
   constructor(
@@ -18,10 +18,11 @@ export class MetricsController {
   @Get('metrics')
   @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
   async getMetrics(@Headers('authorization') authHeader: string | undefined): Promise<string> {
+    const nodeEnv = this.configService.get('NODE_ENV', { infer: true });
     const expectedToken = this.configService.get('METRICS_TOKEN', { infer: true });
-    if (expectedToken) {
+    if (expectedToken || nodeEnv === 'production') {
       const provided = this.extractBearer(authHeader);
-      if (!provided || !this.constantTimeMatch(provided, expectedToken)) {
+      if (!expectedToken || !provided || !this.constantTimeMatch(provided, expectedToken)) {
         throw new UnauthorizedException('Invalid metrics bearer token');
       }
     }
