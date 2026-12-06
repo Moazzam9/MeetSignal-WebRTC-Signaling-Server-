@@ -20,9 +20,14 @@ const VIEWPORTS: ViewportTarget[] = [
   { name: '1440px', width: 1440, height: 900 },
 ];
 
-function trackErrors(page: Page, bucket: string[], label: string): void {
+function trackErrors(
+  page: Page,
+  bucket: string[],
+  label: string,
+  shouldIgnore?: () => boolean,
+): void {
   page.on('console', (msg: ConsoleMessage) => {
-    if (msg.type() === 'error') {
+    if (msg.type() === 'error' && !shouldIgnore?.()) {
       bucket.push(`[${label} console.error] ${msg.text()}`);
     }
   });
@@ -30,7 +35,7 @@ function trackErrors(page: Page, bucket: string[], label: string): void {
     bucket.push(`[${label} pageerror] ${err.message}`);
   });
   page.on('response', (res) => {
-    if (res.status() >= 400) {
+    if (res.status() >= 400 && !shouldIgnore?.()) {
       bucket.push(`[${label} HTTP ${String(res.status())}] ${res.url()}`);
     }
   });
@@ -259,6 +264,174 @@ test.describe('MeetSignal Stage 4 Two-Browser WebRTC Call E2E', () => {
     } finally {
       await hostContext.close();
       await guestContext.close();
+    }
+  });
+
+  test('recovers signaling, room membership, candidate-type badge, remote track teardown, and audio/video flow after going offline mid-call', async ({
+    browser,
+  }) => {
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    const errors: string[] = [];
+    let offlineWindow = false;
+    const reconnectHostEmail = `e2e-reconnect-${String(Date.now())}@meetsignal.local`;
+
+    const hostContext = await browser.newContext({
+      permissions: ['camera', 'microphone', 'clipboard-read', 'clipboard-write'],
+      viewport: { width: 1440, height: 900 },
+    });
+    const guestContext = await browser.newContext({
+      permissions: ['camera', 'microphone'],
+      viewport: { width: 1440, height: 900 },
+    });
+
+    const hostPage = await hostContext.newPage();
+    const guestPage = await guestContext.newPage();
+    trackErrors(hostPage, errors, 'ReconnectHost', () => offlineWindow);
+    trackErrors(guestPage, errors, 'ReconnectGuest', () => offlineWindow);
+
+    try {
+      await hostPage.goto('/register');
+      await hostPage.getByLabel('Display Name').fill('Host Alice');
+      await hostPage.getByLabel('Email Address').fill(reconnectHostEmail);
+      await hostPage.getByLabel('Password', { exact: true }).fill('StrongPass123!');
+      await hostPage.getByRole('button', { name: 'Create Account' }).click();
+      await expect(hostPage.getByRole('heading', { name: 'Create a New Room' })).toBeVisible();
+
+      await hostPage.getByLabel('Room Title').fill('Stage 5D Reconnect Room');
+      await hostPage.getByRole('button', { name: /Create & Enter Room/i }).click();
+      await expect
+        .poll(async () =>
+          hostPage.evaluate(() => {
+            const v = document.querySelector('video');
+            return v ? v.readyState >= 2 && v.videoWidth > 0 : false;
+          }),
+        )
+        .toBe(true);
+      await hostPage.getByRole('button', { name: 'Join Meeting' }).click();
+      await expect(hostPage.getByText('1 / 4 Peers')).toBeVisible();
+
+      const invitePromise = hostPage.waitForResponse(
+        (res) => res.url().includes('/invites') && res.status() === 201,
+      );
+      await hostPage.getByRole('button', { name: /Copy Guest Invite/i }).click();
+      const inviteRes = await invitePromise;
+      const inviteData = (await inviteRes.json()) as { invitePath: string };
+
+      await guestPage.goto(inviteData.invitePath);
+      await guestPage.getByLabel('Your Display Name').fill('Guest Reconnect Bob');
+      await expect
+        .poll(async () =>
+          guestPage.evaluate(() => {
+            const v = document.querySelector('video');
+            return v ? v.readyState >= 2 && v.videoWidth > 0 : false;
+          }),
+        )
+        .toBe(true);
+      await guestPage.getByRole('button', { name: 'Join Meeting' }).click();
+
+      await expect(hostPage.getByText('2 / 4 Peers')).toBeVisible();
+      await expect(guestPage.getByText('2 / 4 Peers')).toBeVisible();
+
+      // Verify candidate-type badge renders next to quality badge
+      const hostCandidateBadge = hostPage.locator('[data-testid^="candidate-type-"]').first();
+      await expect(hostCandidateBadge).toBeVisible();
+      await expect(hostCandidateBadge).toHaveText(/^(host|srflx|prflx|relay)$/i);
+      await hostPage.screenshot({
+        path: path.join(screenshotDir, 'candidate-type-badge.png'),
+        fullPage: false,
+      });
+
+      // Take guest browser context offline for several seconds mid-call
+      offlineWindow = true;
+      await guestContext.setOffline(true);
+      await expect(guestPage.getByText(/Reconnecting to signaling server/i)).toBeVisible();
+      await guestPage.waitForTimeout(3500);
+
+      // Restore guest network and wait for signaling + ICE restart recovery
+      await guestContext.setOffline(false);
+      await expect(guestPage.getByText(/Reconnecting to signaling server/i)).toHaveCount(0);
+      await guestPage.waitForTimeout(500);
+      offlineWindow = false;
+
+      await expect(hostPage.getByText('2 / 4 Peers')).toBeVisible();
+      await expect(guestPage.getByText('2 / 4 Peers')).toBeVisible();
+
+      // Assert remote audio/video flow actively resumes after ICE restart on both peers
+      const verifyRemoteMediaFlowing = async (page: Page) => {
+        const beforeFrames = await page.evaluate(() => {
+          const tile = document.querySelector<HTMLVideoElement>(
+            '[data-testid^="video-tile-"]:not([data-testid="video-tile-local"]) video',
+          );
+          if (!tile) return null;
+          const stream = tile.srcObject as MediaStream | null;
+          const liveAudio = stream?.getAudioTracks().some((t) => t.readyState === 'live') ?? false;
+          const liveVideo = stream?.getVideoTracks().some((t) => t.readyState === 'live') ?? false;
+          const frames =
+            typeof tile.getVideoPlaybackQuality === 'function'
+              ? tile.getVideoPlaybackQuality().totalVideoFrames
+              : Math.round(tile.currentTime * 30);
+          return {
+            ready: tile.readyState >= 2 && tile.videoWidth > 0 && liveAudio && liveVideo,
+            frames,
+          };
+        });
+        expect(beforeFrames?.ready).toBe(true);
+
+        await expect
+          .poll(async () =>
+            page.evaluate((initial) => {
+              const tile = document.querySelector<HTMLVideoElement>(
+                '[data-testid^="video-tile-"]:not([data-testid="video-tile-local"]) video',
+              );
+              if (!tile || tile.readyState < 2 || tile.videoWidth === 0) return false;
+              const frames =
+                typeof tile.getVideoPlaybackQuality === 'function'
+                  ? tile.getVideoPlaybackQuality().totalVideoFrames
+                  : Math.round(tile.currentTime * 30);
+              return frames > initial;
+            }, beforeFrames?.frames ?? 0),
+          )
+          .toBe(true);
+      };
+
+      await verifyRemoteMediaFlowing(hostPage);
+      await verifyRemoteMediaFlowing(guestPage);
+
+      // Verify signaling mute & DataChannel chat continue working after recovery
+      await guestPage.getByRole('button', { name: 'Mute microphone' }).click();
+      await expect(hostPage.getByLabel('Guest Reconnect Bob microphone muted')).toBeVisible();
+
+      await hostPage.getByRole('button', { name: 'Toggle chat panel' }).click();
+      await guestPage.getByRole('button', { name: 'Toggle chat panel' }).click();
+      await expect(guestPage.getByText('1 P2P open')).toBeVisible();
+      await guestPage.getByPlaceholder('Send a P2P message...').fill('Recovered after offline!');
+      await guestPage.getByRole('button', { name: 'Send chat message' }).click();
+      await expect(hostPage.getByText('Recovered after offline!')).toBeVisible();
+      await guestPage.getByRole('button', { name: 'Close side panel' }).click();
+      await hostPage.getByRole('button', { name: 'Close side panel' }).click();
+
+      // Verify remote track teardown UI fallback without WS mute-state
+      await guestPage.evaluate(() => {
+        const tile = document.querySelector<HTMLVideoElement>(
+          '[data-testid^="video-tile-"]:not([data-testid="video-tile-local"]) video',
+        );
+        const stream = tile?.srcObject as MediaStream | null;
+        const vt = stream?.getVideoTracks()[0];
+        if (stream && vt) {
+          stream.removeTrack(vt);
+        }
+      });
+      await expect(guestPage.getByText('Camera off / connection issue')).toBeVisible();
+      await guestPage.screenshot({
+        path: path.join(screenshotDir, 'track-teardown-fallback.png'),
+        fullPage: false,
+      });
+
+      expect(errors, `Browser console/page errors detected:\n${errors.join('\n')}`).toEqual([]);
+    } finally {
+      await hostContext.close();
+      await guestContext.close();
+      await cleanupTestUser(reconnectHostEmail);
     }
   });
 });

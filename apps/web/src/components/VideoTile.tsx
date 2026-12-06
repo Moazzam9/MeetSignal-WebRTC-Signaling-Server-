@@ -57,10 +57,12 @@ export function VideoTile({
   }, [stream]);
 
   const liveVideoTracks = (stream?.getVideoTracks() ?? []).filter((t) => t.readyState !== 'ended');
+  const isConnecting = quality?.tier === 'connecting';
   const hasTrackIssue =
     !isLocal &&
     !isScreenShare &&
     !peer.videoMuted &&
+    !isConnecting &&
     ((remoteMediaState?.videoEnded ?? false) ||
       (remoteMediaState?.videoMuted ?? false) ||
       (stream !== null && liveVideoTracks.length === 0));

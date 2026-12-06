@@ -168,10 +168,28 @@ export class SignalingClient {
     });
   }
 
+  isConnected(): boolean {
+    return this.socket?.connected ?? false;
+  }
+
   reconnectNow(): void {
     if (this.socket && !this.socket.connected) {
       this.intentionalDisconnect = false;
       this.socket.connect();
+    }
+  }
+
+  handleBrowserOffline(): void {
+    if (!this.socket || this.intentionalDisconnect) {
+      return;
+    }
+    if (this.socket.connected) {
+      const manager = this.socket.io as unknown as { engine?: { close?: () => void } };
+      if (manager.engine && typeof manager.engine.close === 'function') {
+        manager.engine.close();
+      } else {
+        this.socket.close();
+      }
     }
   }
 

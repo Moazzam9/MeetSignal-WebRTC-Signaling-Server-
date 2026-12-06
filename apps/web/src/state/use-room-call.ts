@@ -96,14 +96,24 @@ export function useRoomCall(roomSlug: string) {
   }, [cleanupResources]);
 
   useEffect(() => {
-    const handleOnline = () => {
+    const handleOffline = () => {
       if (phaseRef.current === 'in-call') {
-        signalingRef.current?.reconnectNow();
-        void meshRef.current?.restartIceAll();
+        signalingRef.current?.handleBrowserOffline();
       }
     };
+    const handleOnline = () => {
+      if (phaseRef.current === 'in-call') {
+        if (signalingRef.current?.isConnected()) {
+          void meshRef.current?.restartIceAll();
+        } else {
+          signalingRef.current?.reconnectNow();
+        }
+      }
+    };
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
     return () => {
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
   }, []);
@@ -217,12 +227,15 @@ export function useRoomCall(roomSlug: string) {
       const mesh = new WebRtcMeshManager(
         {
           onOffer: (targetPeerId, sdp) => {
+            if (!signaling.isConnected()) return;
             signaling.sendOffer(params.roomSlug, targetPeerId, sdp);
           },
           onAnswer: (targetPeerId, sdp) => {
+            if (!signaling.isConnected()) return;
             signaling.sendAnswer(params.roomSlug, targetPeerId, sdp);
           },
           onIceCandidate: (targetPeerId, candidate) => {
+            if (!signaling.isConnected()) return;
             signaling.sendIceCandidate(params.roomSlug, targetPeerId, candidate);
           },
           onRemoteStream: (remotePeerId, stream) => {

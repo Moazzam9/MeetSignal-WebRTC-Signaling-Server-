@@ -1,0 +1,243 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { JoinAckPayload, PeerInfo } from '@meetsignal/shared';
+import type { SignalingHandlers } from '../rtc/signaling-client';
+import { useRoomCall } from './use-room-call';
+
+const selfPeer: PeerInfo = {
+  peerId: 'peer-host',
+  displayName: 'Host',
+  role: 'HOST',
+  guest: false,
+  audioMuted: false,
+  videoMuted: false,
+  state: 'connected',
+};
+
+const mocks = vi.hoisted(() => {
+  const nextJoinAck: JoinAckPayload = {
+    v: 1,
+    ok: true,
+    self: {
+      peerId: 'peer-host',
+      displayName: 'Host',
+      role: 'HOST',
+      guest: false,
+      audioMuted: false,
+      videoMuted: false,
+      state: 'connected',
+    },
+    peers: [],
+    locked: false,
+  };
+  return {
+    fetchIceServers: vi.fn(),
+    nextJoinAck,
+    meshInstances: [] as Array<{
+      callbacks: Record<string, (...args: unknown[]) => void>;
+      setIceTransportPolicy: ReturnType<typeof vi.fn>;
+      getIceTransportPolicy: ReturnType<typeof vi.fn>;
+      restartIceAll: ReturnType<typeof vi.fn>;
+      ensurePeer: ReturnType<typeof vi.fn>;
+      removePeer: ReturnType<typeof vi.fn>;
+      setSessionContext: ReturnType<typeof vi.fn>;
+      syncActivePeers: ReturnType<typeof vi.fn>;
+      setLocalMedia: ReturnType<typeof vi.fn>;
+      destroy: ReturnType<typeof vi.fn>;
+      sendChatMessage: ReturnType<typeof vi.fn>;
+    }>,
+    signalingInstances: [] as Array<{
+      handlers: SignalingHandlers;
+      joinRoom: ReturnType<typeof vi.fn>;
+      sendMuteState: ReturnType<typeof vi.fn>;
+      leaveRoom: ReturnType<typeof vi.fn>;
+      reconnectNow: ReturnType<typeof vi.fn>;
+      isConnected: ReturnType<typeof vi.fn>;
+      handleBrowserOffline: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }>,
+  };
+});
+
+vi.mock('../lib/rtc-api', () => ({
+  fetchIceServers: mocks.fetchIceServers,
+}));
+
+vi.mock('../rtc/webrtc-mesh', () => ({
+  WebRtcMeshManager: class {
+    callbacks: Record<string, (...args: unknown[]) => void>;
+    private policy = 'all';
+    setIceTransportPolicy = vi.fn((policy: string) => {
+      this.policy = policy;
+      return Promise.resolve();
+    });
+    getIceTransportPolicy = vi.fn(() => this.policy);
+    restartIceAll = vi.fn(() => Promise.resolve());
+    ensurePeer = vi.fn();
+    removePeer = vi.fn();
+    setSessionContext = vi.fn();
+    syncActivePeers = vi.fn();
+    setLocalMedia = vi.fn();
+    destroy = vi.fn();
+    sendChatMessage = vi.fn();
+
+    constructor(callbacks: Record<string, (...args: unknown[]) => void>) {
+      this.callbacks = callbacks;
+      mocks.meshInstances.push(this);
+    }
+  },
+}));
+
+vi.mock('../rtc/signaling-client', () => ({
+  SignalingClient: class {
+    handlers: SignalingHandlers = {};
+    joinRoom = vi.fn(() => Promise.resolve(mocks.nextJoinAck));
+    sendMuteState = vi.fn();
+    leaveRoom = vi.fn(() => Promise.resolve());
+    reconnectNow = vi.fn();
+    isConnected = vi.fn(() => true);
+    handleBrowserOffline = vi.fn();
+    disconnect = vi.fn();
+
+    constructor() {
+      mocks.signalingInstances.push(this);
+    }
+
+    connect(_auth: unknown, handlers: SignalingHandlers): Promise<void> {
+      this.handlers = handlers;
+      return Promise.resolve();
+    }
+  },
+}));
+
+describe('useRoomCall resilience & relay fallback', () => {
+  beforeEach(() => {
+    mocks.meshInstances.length = 0;
+    mocks.signalingInstances.length = 0;
+    mocks.fetchIceServers.mockReset();
+    mocks.nextJoinAck = {
+      v: 1,
+      ok: true,
+      self: selfPeer,
+      peers: [],
+      locked: false,
+    };
+  });
+
+  it('auto-falls back to TURN relay when direct connectivity fails and toggles force relay cleanly', async () => {
+    mocks.fetchIceServers.mockResolvedValue({
+      turnConfigured: true,
+      ttlSeconds: 300,
+      iceServers: [{ urls: 'turns:turn.meetsignal.test:443', username: 'u', credential: 'c' }],
+    });
+
+    const { result } = renderHook(() => useRoomCall('room-alpha'));
+
+    await act(async () => {
+      await result.current.joinCall({
+        roomSlug: 'room-alpha',
+        auth: { token: 'jwt-1' },
+        localStream: null,
+        audioMuted: false,
+        videoMuted: false,
+      });
+    });
+
+    expect(result.current.state.phase).toBe('in-call');
+    expect(result.current.state.turnConfigured).toBe(true);
+    expect(result.current.state.iceTransportPolicy).toBe('all');
+
+    const mesh = mocks.meshInstances[0];
+    if (!mesh) throw new Error('Expected mesh instance');
+    act(() => {
+      mesh.callbacks['onConnectivityFailed']?.('peer-guest');
+    });
+
+    expect(result.current.state.iceTransportPolicy).toBe('relay');
+    expect(result.current.state.relayNotice).toContain('TURN relay mode');
+    expect(mesh.setIceTransportPolicy).toHaveBeenCalledWith('relay');
+
+    await act(async () => {
+      await result.current.toggleForceRelay();
+    });
+    expect(result.current.state.iceTransportPolicy).toBe('all');
+    expect(mesh.setIceTransportPolicy).toHaveBeenCalledWith('all');
+
+    await act(async () => {
+      await result.current.leaveCall();
+    });
+    expect(result.current.state.phase).toBe('left');
+  });
+
+  it('handles browser offline/online transitions and full room re-join when socket recovery lapses', async () => {
+    mocks.fetchIceServers.mockResolvedValue({
+      turnConfigured: false,
+      ttlSeconds: 0,
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+
+    const { result } = renderHook(() => useRoomCall('room-beta'));
+
+    await act(async () => {
+      await result.current.joinCall({
+        roomSlug: 'room-beta',
+        auth: { token: 'jwt-1' },
+        localStream: null,
+        audioMuted: false,
+        videoMuted: false,
+      });
+    });
+
+    expect(result.current.state.relayNotice).toContain('TURN relay is not configured');
+
+    await act(async () => {
+      await result.current.toggleForceRelay();
+    });
+    expect(result.current.state.relayNotice).toContain('cannot force relay-only mode');
+
+    const signaling = mocks.signalingInstances[0];
+    const mesh = mocks.meshInstances[0];
+    if (!signaling || !mesh) throw new Error('Expected signaling and mesh instances');
+
+    act(() => {
+      signaling.isConnected.mockReturnValue(false);
+      window.dispatchEvent(new Event('offline'));
+      signaling.handlers.onReconnecting?.(2);
+    });
+    expect(signaling.handleBrowserOffline).toHaveBeenCalledTimes(1);
+    expect(result.current.state.connectionStatus).toBe('reconnecting');
+    expect(result.current.state.reconnectAttempt).toBe(2);
+
+    const restoredGuest: PeerInfo = {
+      peerId: 'peer-guest-2',
+      displayName: 'Bob',
+      role: 'PARTICIPANT',
+      guest: true,
+      audioMuted: false,
+      videoMuted: false,
+      state: 'connected',
+    };
+    mocks.nextJoinAck = {
+      v: 1,
+      ok: true,
+      self: selfPeer,
+      peers: [restoredGuest],
+      locked: true,
+    };
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+      signaling.isConnected.mockReturnValue(true);
+      signaling.handlers.onReconnected?.(false);
+    });
+
+    await waitFor(() => {
+      expect(result.current.state.connectionStatus).toBe('connected');
+      expect(result.current.state.peers).toHaveLength(1);
+      expect(result.current.state.locked).toBe(true);
+    });
+    expect(signaling.reconnectNow).toHaveBeenCalled();
+    expect(mesh.syncActivePeers).toHaveBeenCalledWith(['peer-guest-2']);
+    expect(mesh.restartIceAll).toHaveBeenCalled();
+  });
+});
