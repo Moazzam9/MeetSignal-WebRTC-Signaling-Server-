@@ -123,6 +123,7 @@ describe('StatusPage & WebRTC helpers', () => {
             },
           ],
           remoteStreams: {},
+          remoteMediaStates: {},
           qualities: {
             'peer-guest': {
               tier: 'excellent',
@@ -294,6 +295,7 @@ describe('StatusPage & WebRTC helpers', () => {
           selfPeer: null,
           peers: [],
           remoteStreams: {},
+          remoteMediaStates: {},
           qualities: {},
           chatMessages: [],
           dataChannelOpenCount: 0,
@@ -330,6 +332,7 @@ describe('StatusPage & WebRTC helpers', () => {
           selfPeer: null,
           peers: [],
           remoteStreams: {},
+          remoteMediaStates: {},
           qualities: {},
           chatMessages: [],
           dataChannelOpenCount: 0,

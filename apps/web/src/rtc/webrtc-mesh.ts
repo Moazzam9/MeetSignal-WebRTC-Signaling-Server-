@@ -9,6 +9,15 @@ export interface PeerQualitySnapshot {
   connectionState: RTCPeerConnectionState;
 }
 
+export interface RemoteMediaState {
+  hasVideo: boolean;
+  videoMuted: boolean;
+  videoEnded: boolean;
+  hasAudio: boolean;
+  audioMuted: boolean;
+  audioEnded: boolean;
+}
+
 export interface DataChannelChatPayload {
   id: string;
   senderPeerId: string;
@@ -25,6 +34,10 @@ interface PeerMeshEntry {
   ignoreOffer: boolean;
   isSettingRemoteAnswerPending: boolean;
   remoteTracks: MediaStreamTrack[];
+  hadVideoTrack: boolean;
+  hadAudioTrack: boolean;
+  observedStreams: Set<MediaStream>;
+  mediaCleanupFns: Array<() => void>;
   pendingIceCandidates: IceCandidateInitPayload[];
   signalingChain: Promise<void>;
   iceRestartTimer: number | null;
@@ -44,6 +57,7 @@ export interface WebRtcMeshCallbacks {
   onAnswer: (targetPeerId: string, sdp: string) => void;
   onIceCandidate: (targetPeerId: string, candidate: IceCandidateInitPayload) => void;
   onRemoteStream: (remotePeerId: string, stream: MediaStream) => void;
+  onRemoteMediaState?: (remotePeerId: string, state: RemoteMediaState) => void;
   onDataChannelMessage: (message: DataChannelChatPayload) => void;
   onDataChannelStateChange: (openCount: number) => void;
   onQualityUpdate: (qualities: Record<string, PeerQualitySnapshot>) => void;
@@ -117,6 +131,10 @@ export class WebRtcMeshManager {
       ignoreOffer: false,
       isSettingRemoteAnswerPending: false,
       remoteTracks: [],
+      hadVideoTrack: false,
+      hadAudioTrack: false,
+      observedStreams: new Set<MediaStream>(),
+      mediaCleanupFns: [],
       pendingIceCandidates: [],
       signalingChain: Promise.resolve(),
       iceRestartTimer: null,
@@ -171,10 +189,48 @@ export class WebRtcMeshManager {
     };
 
     pc.ontrack = (event) => {
-      if (!entry.remoteTracks.some((t) => t.id === event.track.id)) {
-        entry.remoteTracks.push(event.track);
+      const track = event.track;
+      if (track.kind === 'video') entry.hadVideoTrack = true;
+      if (track.kind === 'audio') entry.hadAudioTrack = true;
+
+      if (!entry.remoteTracks.some((t) => t.id === track.id)) {
+        entry.remoteTracks.push(track);
+
+        const onEnded = () => {
+          entry.remoteTracks = entry.remoteTracks.filter((t) => t.id !== track.id);
+          this.emitRemoteMedia(entry);
+        };
+        const onMuteOrUnmute = () => {
+          this.emitRemoteMedia(entry);
+        };
+
+        track.addEventListener('ended', onEnded);
+        track.addEventListener('mute', onMuteOrUnmute);
+        track.addEventListener('unmute', onMuteOrUnmute);
+        entry.mediaCleanupFns.push(() => {
+          track.removeEventListener('ended', onEnded);
+          track.removeEventListener('mute', onMuteOrUnmute);
+          track.removeEventListener('unmute', onMuteOrUnmute);
+        });
       }
-      this.callbacks.onRemoteStream(remotePeerId, new MediaStream(entry.remoteTracks));
+
+      const incomingStream = event.streams[0];
+      if (incomingStream && !entry.observedStreams.has(incomingStream)) {
+        entry.observedStreams.add(incomingStream);
+        const onRemoveTrack = (removeEv: Event) => {
+          const removed = (removeEv as MediaStreamTrackEvent).track;
+          if (removed.id) {
+            entry.remoteTracks = entry.remoteTracks.filter((t) => t.id !== removed.id);
+          }
+          this.emitRemoteMedia(entry);
+        };
+        incomingStream.addEventListener('removetrack', onRemoveTrack);
+        entry.mediaCleanupFns.push(() => {
+          incomingStream.removeEventListener('removetrack', onRemoveTrack);
+        });
+      }
+
+      this.emitRemoteMedia(entry);
     };
 
     pc.onconnectionstatechange = () => {
@@ -372,6 +428,10 @@ export class WebRtcMeshManager {
     const entry = this.peers.get(remotePeerId);
     if (!entry) return;
     this.clearIceRestartTimer(entry);
+    for (const cleanup of entry.mediaCleanupFns.splice(0, entry.mediaCleanupFns.length)) {
+      cleanup();
+    }
+    entry.observedStreams.clear();
     entry.dataChannel?.close();
     entry.pc.close();
     this.peers.delete(remotePeerId);
@@ -385,6 +445,23 @@ export class WebRtcMeshManager {
     for (const remotePeerId of [...this.peers.keys()]) {
       this.removePeer(remotePeerId);
     }
+  }
+
+  private emitRemoteMedia(entry: PeerMeshEntry): void {
+    entry.remoteTracks = entry.remoteTracks.filter((t) => t.readyState !== 'ended');
+    const stream = new MediaStream(entry.remoteTracks);
+    const liveVideos = entry.remoteTracks.filter((t) => t.kind === 'video');
+    const liveAudios = entry.remoteTracks.filter((t) => t.kind === 'audio');
+
+    this.callbacks.onRemoteStream(entry.remotePeerId, stream);
+    this.callbacks.onRemoteMediaState?.(entry.remotePeerId, {
+      hasVideo: liveVideos.length > 0,
+      videoMuted: liveVideos.length > 0 && liveVideos.every((t) => t.muted),
+      videoEnded: entry.hadVideoTrack && liveVideos.length === 0,
+      hasAudio: liveAudios.length > 0,
+      audioMuted: liveAudios.length > 0 && liveAudios.every((t) => t.muted),
+      audioEnded: entry.hadAudioTrack && liveAudios.length === 0,
+    });
   }
 
   private handleIceOrConnectionState(entry: PeerMeshEntry): void {

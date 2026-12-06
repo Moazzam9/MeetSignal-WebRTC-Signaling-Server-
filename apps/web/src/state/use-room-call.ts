@@ -6,6 +6,7 @@ import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-c
 import {
   type DataChannelChatPayload,
   type PeerQualitySnapshot,
+  type RemoteMediaState,
   WebRtcMeshManager,
 } from '../rtc/webrtc-mesh';
 
@@ -19,6 +20,7 @@ export interface RoomCallState {
   selfPeer: PeerInfo | null;
   peers: PeerInfo[];
   remoteStreams: Record<string, MediaStream>;
+  remoteMediaStates: Record<string, RemoteMediaState>;
   qualities: Record<string, PeerQualitySnapshot>;
   chatMessages: DataChannelChatPayload[];
   dataChannelOpenCount: number;
@@ -48,6 +50,7 @@ export function useRoomCall(roomSlug: string) {
     selfPeer: null,
     peers: [],
     remoteStreams: {},
+    remoteMediaStates: {},
     qualities: {},
     chatMessages: [],
     dataChannelOpenCount: 0,
@@ -206,6 +209,12 @@ export function useRoomCall(roomSlug: string) {
               remoteStreams: { ...prev.remoteStreams, [remotePeerId]: stream },
             }));
           },
+          onRemoteMediaState: (remotePeerId, mediaState) => {
+            setState((prev) => ({
+              ...prev,
+              remoteMediaStates: { ...prev.remoteMediaStates, [remotePeerId]: mediaState },
+            }));
+          },
           onDataChannelMessage: (message) => {
             setState((prev) => ({
               ...prev,
@@ -244,6 +253,9 @@ export function useRoomCall(roomSlug: string) {
               peers: prev.peers.filter((p) => p.peerId !== payload.peerId),
               remoteStreams: Object.fromEntries(
                 Object.entries(prev.remoteStreams).filter(([id]) => id !== payload.peerId),
+              ),
+              remoteMediaStates: Object.fromEntries(
+                Object.entries(prev.remoteMediaStates).filter(([id]) => id !== payload.peerId),
               ),
             }));
           },
@@ -413,6 +425,7 @@ export function useRoomCall(roomSlug: string) {
         reconnectAttempt: 0,
         peers: [],
         remoteStreams: {},
+        remoteMediaStates: {},
         screenSharing: false,
         screenStream: null,
       }));

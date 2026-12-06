@@ -243,6 +243,7 @@ export function CallRoomView({
                 key={peer.peerId}
                 peer={peer}
                 stream={callState.remoteStreams[peer.peerId] ?? null}
+                remoteMediaState={callState.remoteMediaStates[peer.peerId]}
                 quality={callState.qualities[peer.peerId]}
               />
             ))}

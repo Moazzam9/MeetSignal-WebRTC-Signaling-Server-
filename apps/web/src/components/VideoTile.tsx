@@ -4,14 +4,16 @@ import {
   MicrophoneSlashIcon,
   UserCircleIcon,
   VideoCameraSlashIcon,
+  WarningCircleIcon,
   WifiHighIcon,
 } from '@phosphor-icons/react';
 import type { PeerInfo } from '@meetsignal/shared';
-import type { PeerQualitySnapshot, QualityTier } from '../rtc/webrtc-mesh';
+import type { PeerQualitySnapshot, QualityTier, RemoteMediaState } from '../rtc/webrtc-mesh';
 
 interface VideoTileProps {
   peer: PeerInfo;
   stream: MediaStream | null;
+  remoteMediaState?: RemoteMediaState | undefined;
   isLocal?: boolean;
   isScreenShare?: boolean;
   quality?: PeerQualitySnapshot | undefined;
@@ -36,6 +38,7 @@ function qualityStyle(tier: QualityTier): { label: string; dotClass: string } {
 export function VideoTile({
   peer,
   stream,
+  remoteMediaState,
   isLocal = false,
   isScreenShare = false,
   quality,
@@ -47,13 +50,21 @@ export function VideoTile({
     if (!el) return;
     if (el.srcObject !== stream) {
       el.srcObject = stream;
-      if (stream) {
-        void el.play().catch(() => undefined);
+      if (stream && typeof el.play === 'function') {
+        void Promise.resolve(el.play()).catch(() => undefined);
       }
     }
   }, [stream]);
 
-  const hasVideo = Boolean(stream && stream.getVideoTracks().length > 0 && !peer.videoMuted);
+  const liveVideoTracks = (stream?.getVideoTracks() ?? []).filter((t) => t.readyState !== 'ended');
+  const hasTrackIssue =
+    !isLocal &&
+    !isScreenShare &&
+    !peer.videoMuted &&
+    ((remoteMediaState?.videoEnded ?? false) ||
+      (remoteMediaState?.videoMuted ?? false) ||
+      (stream !== null && liveVideoTracks.length === 0));
+  const hasVideo = liveVideoTracks.length > 0 && !peer.videoMuted && !hasTrackIssue;
   const qInfo = quality ? qualityStyle(quality.tier) : null;
 
   return (
@@ -73,14 +84,27 @@ export function VideoTile({
 
       {!hasVideo && !isScreenShare ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-muted/60 p-4">
-          <UserCircleIcon
-            size={56}
-            weight="duotone"
-            className="text-secondary"
-            aria-hidden="true"
-          />
+          {hasTrackIssue ? (
+            <WarningCircleIcon
+              size={52}
+              weight="duotone"
+              className="text-warning"
+              aria-hidden="true"
+            />
+          ) : (
+            <UserCircleIcon
+              size={56}
+              weight="duotone"
+              className="text-secondary"
+              aria-hidden="true"
+            />
+          )}
           <p className="text-sm font-semibold text-foreground">{peer.displayName}</p>
-          <p className="text-xs text-muted-foreground">Camera off</p>
+          <p
+            className={`text-xs ${hasTrackIssue ? 'font-medium text-warning' : 'text-muted-foreground'}`}
+          >
+            {hasTrackIssue ? 'Camera off / connection issue' : 'Camera off'}
+          </p>
         </div>
       ) : null}
 
