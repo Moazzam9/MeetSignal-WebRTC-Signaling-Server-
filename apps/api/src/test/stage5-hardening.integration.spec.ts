@@ -411,4 +411,61 @@ describe('Stage 5 Resilience & Hardening (HTTP + Socket.IO)', () => {
     }
     expect(hitMetrics429).toBe(true);
   });
+
+  it('records authenticated rate-limited client WebRTC telemetry into Prometheus without accepting SDP or secret fields', async () => {
+    await bootApp({ THROTTLE_LIMIT: '100' });
+
+    await request(httpServer)
+      .post('/rtc/telemetry')
+      .send({ kind: 'ice_failed', roomSlug: 'room-x' })
+      .expect(401);
+
+    const reg = await request(httpServer)
+      .post('/auth/register')
+      .send({
+        email: 'telemetry@example.com',
+        password: 'StrongPassword123!',
+        displayName: 'Telemetry User',
+      })
+      .expect(201);
+    const token = (reg.body as AuthTokenResponse).accessToken;
+
+    await request(httpServer)
+      .post('/rtc/telemetry')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        kind: 'offer_failed',
+        roomSlug: 'room-x',
+        sdp: 'v=0 secret sdp body',
+      })
+      .expect(400);
+
+    const okRes = await request(httpServer)
+      .post('/rtc/telemetry')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        kind: 'ice_failed',
+        roomSlug: 'room-x',
+        code: 'turn_fallback',
+        iceConnectionState: 'failed',
+      })
+      .expect(201);
+    expect(okRes.body).toEqual({ ok: true });
+
+    const metricsRes = await request(httpServer).get('/metrics').expect(200);
+    expect(metricsRes.text).toContain('meetsignal_client_webrtc_errors_total{kind="ice_failed"} 1');
+
+    let hit429 = false;
+    for (let i = 0; i < 25; i += 1) {
+      const res = await request(httpServer)
+        .post('/rtc/telemetry')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ kind: 'ice_failed', roomSlug: 'room-x' });
+      if (res.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    expect(hit429).toBe(true);
+  });
 });

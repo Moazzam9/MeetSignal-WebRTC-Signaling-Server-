@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatHistoryMessage, PeerInfo } from '@meetsignal/shared';
-import { fetchIceServers } from '../lib/rtc-api';
+import type { ChatHistoryMessage, ClientWebRtcErrorKind, PeerInfo } from '@meetsignal/shared';
+import { fetchIceServers, reportWebRtcTelemetry } from '../lib/rtc-api';
 import {
   captureScreenStream,
   captureSingleTrack,
@@ -254,13 +254,21 @@ export function useRoomCall(roomSlug: string) {
 
       localStreamRef.current = params.localStream;
 
+      const rtcAuth =
+        'token' in params.auth
+          ? { accessToken: params.auth.token }
+          : { inviteToken: params.auth.inviteToken };
+      const emitTelemetry = (kind: ClientWebRtcErrorKind, code?: string) => {
+        void reportWebRtcTelemetry(rtcAuth, {
+          kind,
+          roomSlug: params.roomSlug,
+          ...(code ? { code } : {}),
+        }).catch(() => undefined);
+      };
+
       let iceServers: RTCIceServer[] | undefined;
       let turnConfigured = false;
       try {
-        const rtcAuth =
-          'token' in params.auth
-            ? { accessToken: params.auth.token }
-            : { inviteToken: params.auth.inviteToken };
         const iceConfig = await fetchIceServers(rtcAuth);
         turnConfigured = iceConfig.turnConfigured;
         if (iceConfig.iceServers.length > 0) {
@@ -311,6 +319,7 @@ export function useRoomCall(roomSlug: string) {
             }));
           },
           onConnectivityFailed: () => {
+            emitTelemetry('ice_failed', turnConfiguredRef.current ? 'turn_fallback' : 'no_turn');
             if (
               turnConfiguredRef.current &&
               mesh.getIceTransportPolicy() === 'all' &&
@@ -380,6 +389,7 @@ export function useRoomCall(roomSlug: string) {
           onOffer: (payload) => {
             if (!payload.fromPeerId) return;
             void mesh.handleRemoteOffer(payload.fromPeerId, payload.sdp.sdp).catch(() => {
+              emitTelemetry('offer_failed', 'negotiation_error');
               setState((prev) => ({
                 ...prev,
                 callError: 'Failed to negotiate WebRTC offer with remote peer',
@@ -389,6 +399,7 @@ export function useRoomCall(roomSlug: string) {
           onAnswer: (payload) => {
             if (!payload.fromPeerId) return;
             void mesh.handleRemoteAnswer(payload.fromPeerId, payload.sdp.sdp).catch(() => {
+              emitTelemetry('answer_failed', 'negotiation_error');
               setState((prev) => ({
                 ...prev,
                 callError: 'Failed to apply WebRTC answer from remote peer',

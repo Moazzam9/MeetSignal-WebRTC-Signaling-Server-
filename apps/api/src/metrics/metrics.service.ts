@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { ClientWebRtcErrorKind } from '@meetsignal/shared';
 import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from 'prom-client';
 
 export type SignalingOutcome = 'ok' | 'error' | 'rate_limited';
@@ -14,6 +15,7 @@ export class MetricsService {
   private readonly signalingLatencyHistogram: Histogram<'event'>;
   private readonly httpRequestsCounter: Counter<'method' | 'route' | 'status'>;
   private readonly httpDurationHistogram: Histogram<'method' | 'route'>;
+  private readonly clientWebRtcErrorsCounter: Counter<'kind'>;
 
   constructor() {
     collectDefaultMetrics({
@@ -68,6 +70,13 @@ export class MetricsService {
       buckets: [0.005, 0.02, 0.05, 0.15, 0.5, 1.5, 5],
       registers: [this.registry],
     });
+
+    this.clientWebRtcErrorsCounter = new Counter({
+      name: 'meetsignal_client_webrtc_errors_total',
+      help: 'Total client-reported WebRTC negotiation and ICE failure diagnostics',
+      labelNames: ['kind'],
+      registers: [this.registry],
+    });
   }
 
   setActiveRooms(count: number): void {
@@ -103,6 +112,10 @@ export class MetricsService {
       status: String(statusCode),
     });
     this.httpDurationHistogram.observe({ method, route }, Math.max(0, durationSeconds));
+  }
+
+  incClientWebRtcError(kind: ClientWebRtcErrorKind): void {
+    this.clientWebRtcErrorsCounter.inc({ kind });
   }
 
   getContentType(): string {

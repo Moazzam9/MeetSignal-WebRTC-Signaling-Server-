@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => {
   };
   return {
     fetchIceServers: vi.fn(),
+    reportWebRtcTelemetry: vi.fn(() => Promise.resolve({ ok: true })),
     nextJoinAck,
     meshInstances: [] as Array<{
       callbacks: Record<string, (...args: unknown[]) => void>;
@@ -64,6 +65,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../lib/rtc-api', () => ({
   fetchIceServers: mocks.fetchIceServers,
+  reportWebRtcTelemetry: mocks.reportWebRtcTelemetry,
 }));
 
 vi.mock('../rtc/media-devices', async (importOriginal) => {
@@ -136,6 +138,7 @@ describe('useRoomCall resilience & relay fallback', () => {
     mocks.meshInstances.length = 0;
     mocks.signalingInstances.length = 0;
     mocks.fetchIceServers.mockReset();
+    mocks.reportWebRtcTelemetry.mockClear();
     mocks.nextJoinAck = {
       v: 1,
       ok: true,
@@ -177,6 +180,10 @@ describe('useRoomCall resilience & relay fallback', () => {
     expect(result.current.state.iceTransportPolicy).toBe('relay');
     expect(result.current.state.relayNotice).toContain('TURN relay mode');
     expect(mesh.setIceTransportPolicy).toHaveBeenCalledWith('relay');
+    expect(mocks.reportWebRtcTelemetry).toHaveBeenCalledWith(
+      { accessToken: 'jwt-1' },
+      expect.objectContaining({ kind: 'ice_failed', roomSlug: 'room-alpha' }),
+    );
 
     await act(async () => {
       await result.current.toggleForceRelay();
