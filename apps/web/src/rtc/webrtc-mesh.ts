@@ -1,12 +1,15 @@
 import type { IceCandidateInitPayload } from '@meetsignal/shared';
 
 export type QualityTier = 'connecting' | 'excellent' | 'good' | 'fair' | 'poor';
+export type CandidateType = 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown';
+export type IceTransportMode = 'all' | 'relay';
 
 export interface PeerQualitySnapshot {
   tier: QualityTier;
   rttMs: number | null;
   packetLossPct: number | null;
   connectionState: RTCPeerConnectionState;
+  candidateType: CandidateType | null;
 }
 
 export interface RemoteMediaState {
@@ -58,6 +61,7 @@ export interface WebRtcMeshCallbacks {
   onIceCandidate: (targetPeerId: string, candidate: IceCandidateInitPayload) => void;
   onRemoteStream: (remotePeerId: string, stream: MediaStream) => void;
   onRemoteMediaState?: (remotePeerId: string, state: RemoteMediaState) => void;
+  onConnectivityFailed?: (remotePeerId: string) => void;
   onDataChannelMessage: (message: DataChannelChatPayload) => void;
   onDataChannelStateChange: (openCount: number) => void;
   onQualityUpdate: (qualities: Record<string, PeerQualitySnapshot>) => void;
@@ -77,6 +81,7 @@ export class WebRtcMeshManager {
   private localStream: MediaStream | null = null;
   private activeVideoTrack: MediaStreamTrack | null = null;
   private selfPeerId = '';
+  private iceTransportPolicy: IceTransportMode = 'all';
 
   constructor(
     private readonly callbacks: WebRtcMeshCallbacks,
@@ -121,7 +126,10 @@ export class WebRtcMeshManager {
     }
 
     const polite = this.selfPeerId.localeCompare(remotePeerId) < 0;
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+    });
 
     const entry: PeerMeshEntry = {
       remotePeerId,
@@ -302,6 +310,23 @@ export class WebRtcMeshManager {
     await Promise.all([...this.peers.keys()].map((peerId) => this.restartIce(peerId)));
   }
 
+  getIceTransportPolicy(): IceTransportMode {
+    return this.iceTransportPolicy;
+  }
+
+  async setIceTransportPolicy(policy: IceTransportMode): Promise<void> {
+    this.iceTransportPolicy = policy;
+    for (const entry of this.peers.values()) {
+      if (typeof entry.pc.setConfiguration === 'function') {
+        entry.pc.setConfiguration({
+          iceServers: this.iceServers,
+          iceTransportPolicy: policy,
+        });
+      }
+    }
+    await this.restartIceAll();
+  }
+
   handleRemoteOffer(fromPeerId: string, sdp: string): Promise<void> {
     if (!this.selfPeerId) {
       this.preSessionQueue.push({ kind: 'offer', fromPeerId, sdp });
@@ -475,7 +500,11 @@ export class WebRtcMeshManager {
 
     if (iceState === 'failed' || connState === 'failed') {
       this.clearIceRestartTimer(entry);
-      void this.restartIce(entry.remotePeerId);
+      const policyBefore = this.iceTransportPolicy;
+      this.callbacks.onConnectivityFailed?.(entry.remotePeerId);
+      if (this.iceTransportPolicy === policyBefore) {
+        void this.restartIce(entry.remotePeerId);
+      }
       return;
     }
 
@@ -596,23 +625,47 @@ export class WebRtcMeshManager {
             rttMs: null,
             packetLossPct: null,
             connectionState,
+            candidateType: null,
           };
           return;
         }
 
         try {
           const stats = await entry.pc.getStats();
-          let rttMs: number | null = null;
+          const statsAccum: {
+            rttMs: number | null;
+            nominatedLocalCandidateId: string | null;
+          } = {
+            rttMs: null,
+            nominatedLocalCandidateId: null,
+          };
+          const localCandidates = new Map<string, CandidateType>();
           let packetsLost = 0;
           let packetsReceived = 0;
 
           stats.forEach((report: Record<string, unknown>) => {
+            if (report['type'] === 'local-candidate' && typeof report['id'] === 'string') {
+              const rawCandidateType = report['candidateType'];
+              const candidateType: CandidateType =
+                rawCandidateType === 'host' ||
+                rawCandidateType === 'srflx' ||
+                rawCandidateType === 'prflx' ||
+                rawCandidateType === 'relay'
+                  ? rawCandidateType
+                  : 'unknown';
+              localCandidates.set(report['id'], candidateType);
+            }
             if (
               report['type'] === 'candidate-pair' &&
-              report['nominated'] === true &&
-              typeof report['currentRoundTripTime'] === 'number'
+              (report['nominated'] === true ||
+                (report['state'] === 'succeeded' && statsAccum.nominatedLocalCandidateId === null))
             ) {
-              rttMs = Math.round(report['currentRoundTripTime'] * 1000);
+              if (typeof report['currentRoundTripTime'] === 'number') {
+                statsAccum.rttMs = Math.round(report['currentRoundTripTime'] * 1000);
+              }
+              if (typeof report['localCandidateId'] === 'string') {
+                statsAccum.nominatedLocalCandidateId = report['localCandidateId'];
+              }
             }
             if (report['type'] === 'inbound-rtp') {
               if (typeof report['packetsLost'] === 'number') {
@@ -627,12 +680,17 @@ export class WebRtcMeshManager {
           const totalPackets = packetsLost + packetsReceived;
           const packetLossPct =
             totalPackets > 0 ? Math.round((packetsLost / totalPackets) * 1000) / 10 : 0;
+          const candidateType =
+            statsAccum.nominatedLocalCandidateId !== null
+              ? (localCandidates.get(statsAccum.nominatedLocalCandidateId) ?? 'unknown')
+              : null;
 
           snapshots[peerId] = {
-            tier: scoreConnectionQuality(rttMs, packetLossPct),
-            rttMs,
+            tier: scoreConnectionQuality(statsAccum.rttMs, packetLossPct),
+            rttMs: statsAccum.rttMs,
             packetLossPct,
             connectionState,
+            candidateType,
           };
         } catch {
           snapshots[peerId] = {
@@ -640,6 +698,7 @@ export class WebRtcMeshManager {
             rttMs: null,
             packetLossPct: null,
             connectionState,
+            candidateType: null,
           };
         }
       }),

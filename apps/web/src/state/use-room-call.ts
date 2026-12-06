@@ -5,6 +5,7 @@ import { captureScreenStream, stopMediaStream } from '../rtc/media-devices';
 import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-client';
 import {
   type DataChannelChatPayload,
+  type IceTransportMode,
   type PeerQualitySnapshot,
   type RemoteMediaState,
   WebRtcMeshManager,
@@ -29,6 +30,9 @@ export interface RoomCallState {
   videoMuted: boolean;
   screenSharing: boolean;
   screenStream: MediaStream | null;
+  turnConfigured: boolean;
+  iceTransportPolicy: IceTransportMode;
+  relayNotice: string | null;
   callError: string | null;
   kickedReason: string | null;
 }
@@ -59,6 +63,9 @@ export function useRoomCall(roomSlug: string) {
     videoMuted: false,
     screenSharing: false,
     screenStream: null,
+    turnConfigured: true,
+    iceTransportPolicy: 'all',
+    relayNotice: null,
     callError: null,
     kickedReason: null,
   });
@@ -68,6 +75,8 @@ export function useRoomCall(roomSlug: string) {
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const lastJoinParamsRef = useRef<JoinCallParams | null>(null);
+  const turnConfiguredRef = useRef<boolean>(false);
+  const autoRelayAttemptedRef = useRef<boolean>(false);
   const phaseRef = useRef<CallPhase>('pre-join');
   phaseRef.current = state.phase;
 
@@ -176,18 +185,31 @@ export function useRoomCall(roomSlug: string) {
       localStreamRef.current = params.localStream;
 
       let iceServers: RTCIceServer[] | undefined;
+      let turnConfigured = false;
       try {
         const rtcAuth =
           'token' in params.auth
             ? { accessToken: params.auth.token }
             : { inviteToken: params.auth.inviteToken };
         const iceConfig = await fetchIceServers(rtcAuth);
+        turnConfigured = iceConfig.turnConfigured;
         if (iceConfig.iceServers.length > 0) {
           iceServers = iceConfig.iceServers;
         }
       } catch {
         // Fall back to default STUN server configured in WebRtcMeshManager
       }
+
+      turnConfiguredRef.current = turnConfigured;
+      autoRelayAttemptedRef.current = false;
+      setState((prev) => ({
+        ...prev,
+        turnConfigured,
+        iceTransportPolicy: 'all',
+        relayNotice: turnConfigured
+          ? null
+          : 'TURN relay is not configured on this server; using direct host/STUN paths only.',
+      }));
 
       const signaling = new SignalingClient();
       signalingRef.current = signaling;
@@ -214,6 +236,29 @@ export function useRoomCall(roomSlug: string) {
               ...prev,
               remoteMediaStates: { ...prev.remoteMediaStates, [remotePeerId]: mediaState },
             }));
+          },
+          onConnectivityFailed: () => {
+            if (
+              turnConfiguredRef.current &&
+              mesh.getIceTransportPolicy() === 'all' &&
+              !autoRelayAttemptedRef.current
+            ) {
+              autoRelayAttemptedRef.current = true;
+              setState((prev) => ({
+                ...prev,
+                iceTransportPolicy: 'relay',
+                relayNotice:
+                  'Direct peer connectivity failed — switched automatically to TURN relay mode.',
+              }));
+              void mesh.setIceTransportPolicy('relay');
+              return;
+            }
+            if (!turnConfiguredRef.current) {
+              setState((prev) => ({
+                ...prev,
+                relayNotice: 'Direct peer connectivity failed and TURN relay is not configured.',
+              }));
+            }
           },
           onDataChannelMessage: (message) => {
             setState((prev) => ({
@@ -552,6 +597,29 @@ export function useRoomCall(roomSlug: string) {
     await signalingRef.current?.setRoomLock(roomSlug, !state.locked);
   }, [roomSlug, state.locked]);
 
+  const toggleForceRelay = useCallback(async () => {
+    const nextPolicy: IceTransportMode = state.iceTransportPolicy === 'relay' ? 'all' : 'relay';
+    if (nextPolicy === 'relay' && !turnConfiguredRef.current) {
+      setState((prev) => ({
+        ...prev,
+        relayNotice: 'TURN relay is not configured on this server; cannot force relay-only mode.',
+      }));
+      return;
+    }
+
+    setState((prev) => ({
+      ...prev,
+      iceTransportPolicy: nextPolicy,
+      relayNotice:
+        nextPolicy === 'relay'
+          ? 'Force Relay mode active (iceTransportPolicy: relay).'
+          : turnConfiguredRef.current
+            ? null
+            : 'TURN relay is not configured on this server; using direct host/STUN paths only.',
+    }));
+    await meshRef.current?.setIceTransportPolicy(nextPolicy);
+  }, [state.iceTransportPolicy]);
+
   return {
     state,
     joinCall,
@@ -560,6 +628,7 @@ export function useRoomCall(roomSlug: string) {
     toggleAudio,
     toggleVideo,
     toggleScreenShare,
+    toggleForceRelay,
     sendChatMessage,
     kickPeer,
     toggleLock,

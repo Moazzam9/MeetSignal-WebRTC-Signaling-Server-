@@ -222,3 +222,166 @@ describe('WebRtcMeshManager remote track teardown & VideoTile fallback (Stage 5D
     expect(screen.getByText(/Camera off \/ connection issue/i)).toBeInTheDocument();
   });
 });
+
+describe('WebRtcMeshManager TURN relay mode & candidate-type inspection (Stage 5D-2)', () => {
+  it('extracts candidateType (host, srflx, relay) from getStats() and displays it next to VideoTile quality', async () => {
+    const statsMap = new Map<string, Record<string, unknown>>([
+      ['cand-relay-1', { id: 'cand-relay-1', type: 'local-candidate', candidateType: 'relay' }],
+      [
+        'pair-1',
+        {
+          id: 'pair-1',
+          type: 'candidate-pair',
+          nominated: true,
+          state: 'succeeded',
+          localCandidateId: 'cand-relay-1',
+          currentRoundTripTime: 0.045,
+        },
+      ],
+      ['in-1', { id: 'in-1', type: 'inbound-rtp', packetsLost: 0, packetsReceived: 200 }],
+    ]);
+
+    const fakePc: Record<string, unknown> = {
+      signalingState: 'stable',
+      connectionState: 'connected',
+      iceConnectionState: 'connected',
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({ readyState: 'open', send: vi.fn(), close: vi.fn() })),
+      setConfiguration: vi.fn(),
+      restartIce: vi.fn(),
+      createOffer: vi.fn(() => Promise.resolve({ type: 'offer', sdp: 'v=0\r\n' })),
+      setLocalDescription: vi.fn(() => Promise.resolve(undefined)),
+      getStats: vi.fn(() => Promise.resolve(statsMap)),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(
+      (tracks?: FakeMediaTrack[]) => new FakeStream(tracks),
+    ) as unknown as typeof MediaStream;
+
+    try {
+      const onQualityUpdate = vi.fn();
+      const mesh = new WebRtcMeshManager(
+        {
+          onOffer: vi.fn(),
+          onAnswer: vi.fn(),
+          onIceCandidate: vi.fn(),
+          onRemoteStream: vi.fn(),
+          onDataChannelMessage: vi.fn(),
+          onDataChannelStateChange: vi.fn(),
+          onQualityUpdate,
+        },
+        [{ urls: 'turns:turn.meetsignal.test:443', username: 'u', credential: 'c' }],
+      );
+
+      mesh.setSessionContext('peer-a', null, null);
+      mesh.ensurePeer('peer-b');
+      (fakePc['onconnectionstatechange'] as () => void)();
+
+      await vi.waitFor(() => {
+        expect(onQualityUpdate).toHaveBeenCalled();
+        const latestSnapshot = onQualityUpdate.mock.calls.at(-1)?.[0] as
+          | Record<string, { tier: string; rttMs: number | null; candidateType: string | null }>
+          | undefined;
+        expect(latestSnapshot?.['peer-b']).toMatchObject({
+          tier: 'excellent',
+          rttMs: 45,
+          candidateType: 'relay',
+        });
+      });
+
+      await mesh.setIceTransportPolicy('relay');
+      expect(fakePc['setConfiguration']).toHaveBeenCalledWith(
+        expect.objectContaining({ iceTransportPolicy: 'relay' }),
+      );
+      expect(fakePc['createOffer']).toHaveBeenCalledWith({ iceRestart: true });
+
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
+
+    render(
+      <VideoTile
+        peer={{
+          peerId: 'peer-b',
+          displayName: 'Bob',
+          role: 'PARTICIPANT',
+          guest: false,
+          audioMuted: false,
+          videoMuted: false,
+          state: 'connected',
+        }}
+        stream={null}
+        quality={{
+          tier: 'excellent',
+          rttMs: 45,
+          packetLossPct: 0,
+          connectionState: 'connected',
+          candidateType: 'relay',
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('candidate-type-peer-b')).toHaveTextContent('relay');
+  });
+
+  it('invokes onConnectivityFailed on failed peer state for automatic TURN relay fallback', () => {
+    const fakePc: Record<string, unknown> = {
+      signalingState: 'stable',
+      connectionState: 'failed',
+      iceConnectionState: 'failed',
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({ readyState: 'open', send: vi.fn(), close: vi.fn() })),
+      setConfiguration: vi.fn(),
+      restartIce: vi.fn(),
+      createOffer: vi.fn(() => Promise.resolve({ type: 'offer', sdp: 'v=0\r\n' })),
+      setLocalDescription: vi.fn(() => Promise.resolve(undefined)),
+      getStats: vi.fn(() => Promise.resolve(new Map())),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(
+      (tracks?: FakeMediaTrack[]) => new FakeStream(tracks),
+    ) as unknown as typeof MediaStream;
+
+    try {
+      const onConnectivityFailed = vi.fn(() => {
+        // Simulate caller switching to relay mode
+        void mesh.setIceTransportPolicy('relay');
+      });
+      const mesh = new WebRtcMeshManager({
+        onOffer: vi.fn(),
+        onAnswer: vi.fn(),
+        onIceCandidate: vi.fn(),
+        onRemoteStream: vi.fn(),
+        onConnectivityFailed,
+        onDataChannelMessage: vi.fn(),
+        onDataChannelStateChange: vi.fn(),
+        onQualityUpdate: vi.fn(),
+      });
+      mesh.setSessionContext('peer-a', null, null);
+      mesh.ensurePeer('peer-b');
+      (fakePc['onconnectionstatechange'] as () => void)();
+
+      expect(onConnectivityFailed).toHaveBeenCalledWith('peer-b');
+      expect(mesh.getIceTransportPolicy()).toBe('relay');
+      expect(fakePc['setConfiguration']).toHaveBeenCalledWith(
+        expect.objectContaining({ iceTransportPolicy: 'relay' }),
+      );
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
+  });
+});

@@ -130,6 +130,7 @@ describe('StatusPage & WebRTC helpers', () => {
               rttMs: 22,
               packetLossPct: 0,
               connectionState: 'connected',
+              candidateType: 'host',
             },
           },
           chatMessages: [],
@@ -139,12 +140,16 @@ describe('StatusPage & WebRTC helpers', () => {
           videoMuted: false,
           screenSharing: false,
           screenStream: null,
+          turnConfigured: true,
+          iceTransportPolicy: 'all',
+          relayNotice: 'Force Relay mode test notice',
           callError: null,
           kickedReason: null,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
         onToggleScreenShare={vi.fn(() => Promise.resolve(undefined))}
+        onToggleForceRelay={vi.fn(() => Promise.resolve(undefined))}
         onSendChat={onSendChat}
         onLeave={vi.fn(() => Promise.resolve(undefined))}
         onKickPeer={vi.fn(() => Promise.resolve(undefined))}
@@ -155,6 +160,9 @@ describe('StatusPage & WebRTC helpers', () => {
 
     expect(screen.getByText('2 / 4 Peers')).toBeInTheDocument();
     expect(screen.getByText('22ms')).toBeInTheDocument();
+    expect(screen.getByTestId('candidate-type-peer-guest')).toHaveTextContent('host');
+    expect(screen.getByText('Force Relay mode test notice')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Force TURN relay mode' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy Guest Invite' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle chat panel' }));
@@ -304,6 +312,9 @@ describe('StatusPage & WebRTC helpers', () => {
           videoMuted: false,
           screenSharing: false,
           screenStream: null,
+          turnConfigured: true,
+          iceTransportPolicy: 'all',
+          relayNotice: null,
           callError: null,
           kickedReason: null,
         }}
@@ -341,6 +352,9 @@ describe('StatusPage & WebRTC helpers', () => {
           videoMuted: false,
           screenSharing: false,
           screenStream: null,
+          turnConfigured: true,
+          iceTransportPolicy: 'all',
+          relayNotice: null,
           callError: 'Lost connection',
           kickedReason: null,
         }}

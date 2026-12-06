@@ -30,6 +30,7 @@ export function RoomPage() {
     toggleAudio,
     toggleVideo,
     toggleScreenShare,
+    toggleForceRelay,
     sendChatMessage,
     kickPeer,
     toggleLock,
@@ -262,6 +263,7 @@ export function RoomPage() {
         onToggleAudio={toggleAudio}
         onToggleVideo={toggleVideo}
         onToggleScreenShare={toggleScreenShare}
+        onToggleForceRelay={toggleForceRelay}
         onSendChat={sendChatMessage}
         onLeave={async () => {
           await leaveCall();

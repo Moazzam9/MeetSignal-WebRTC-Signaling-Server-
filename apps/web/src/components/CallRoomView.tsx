@@ -11,6 +11,7 @@ import {
   MicrophoneSlashIcon,
   PaperPlaneRightIcon,
   PhoneDisconnectIcon,
+  ShieldCheckIcon,
   UserMinusIcon,
   UsersThreeIcon,
   VideoCameraIcon,
@@ -31,6 +32,7 @@ interface CallRoomViewProps {
   onToggleAudio: () => void;
   onToggleVideo: () => void;
   onToggleScreenShare: () => Promise<void>;
+  onToggleForceRelay?: () => Promise<void>;
   onSendChat: (text: string) => boolean;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
@@ -50,6 +52,7 @@ export function CallRoomView({
   onToggleAudio,
   onToggleVideo,
   onToggleScreenShare,
+  onToggleForceRelay,
   onSendChat,
   onLeave,
   onKickPeer,
@@ -225,6 +228,32 @@ export function CallRoomView({
               aria-hidden="true"
             />
             <span>{callState.callError}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {callState.relayNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mx-auto mt-3 flex w-full max-w-7xl items-center gap-2 px-4 sm:px-6"
+        >
+          <div
+            className={`flex w-full items-center gap-2 rounded-lg border px-4 py-2 text-xs text-foreground ${
+              callState.iceTransportPolicy === 'relay'
+                ? 'border-accent/50 bg-accent/10'
+                : 'border-warning/50 bg-warning/10'
+            }`}
+          >
+            <ShieldCheckIcon
+              size={16}
+              weight="bold"
+              className={`shrink-0 ${
+                callState.iceTransportPolicy === 'relay' ? 'text-accent-text' : 'text-warning'
+              }`}
+              aria-hidden="true"
+            />
+            <span>{callState.relayNotice}</span>
           </div>
         </div>
       ) : null}
@@ -488,6 +517,36 @@ export function CallRoomView({
               {callState.screenSharing ? 'Stop Share' : 'Share Screen'}
             </span>
           </button>
+
+          {onToggleForceRelay ? (
+            <button
+              type="button"
+              onClick={() => {
+                void onToggleForceRelay();
+              }}
+              aria-pressed={callState.iceTransportPolicy === 'relay'}
+              aria-label={
+                callState.iceTransportPolicy === 'relay'
+                  ? 'Disable force TURN relay'
+                  : 'Force TURN relay mode'
+              }
+              title={
+                callState.turnConfigured
+                  ? 'Force WebRTC media over TURN relay'
+                  : 'TURN server not configured'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+                callState.iceTransportPolicy === 'relay'
+                  ? 'border-accent bg-accent text-on-accent'
+                  : 'border-border bg-muted text-foreground hover:border-primary/60'
+              }`}
+            >
+              <ShieldCheckIcon size={18} aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {callState.iceTransportPolicy === 'relay' ? 'Relay Only' : 'Force Relay'}
+              </span>
+            </button>
+          ) : null}
 
           <button
             type="button"

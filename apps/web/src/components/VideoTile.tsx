@@ -124,21 +124,32 @@ export function VideoTile({
         </div>
 
         {qInfo ? (
-          <div
-            title={
-              quality?.rttMs !== null && quality?.rttMs !== undefined
-                ? `${qInfo.label} (${String(quality.rttMs)} ms RTT)`
-                : qInfo.label
-            }
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-1 font-mono text-xs text-foreground shadow-sm"
-          >
-            <span className={`h-2 w-2 rounded-full ${qInfo.dotClass}`} aria-hidden="true" />
-            <WifiHighIcon size={13} aria-hidden="true" />
-            <span>
-              {quality?.rttMs !== null && quality?.rttMs !== undefined
-                ? `${String(quality.rttMs)}ms`
-                : qInfo.label}
-            </span>
+          <div className="inline-flex items-center gap-1.5">
+            {quality?.candidateType ? (
+              <span
+                data-testid={isLocal ? undefined : `candidate-type-${peer.peerId}`}
+                title={`ICE candidate type: ${quality.candidateType}`}
+                className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-[11px] font-semibold uppercase tracking-wide text-foreground shadow-sm"
+              >
+                {quality.candidateType}
+              </span>
+            ) : null}
+            <div
+              title={
+                quality?.rttMs !== null && quality?.rttMs !== undefined
+                  ? `${qInfo.label} (${String(quality.rttMs)} ms RTT)`
+                  : qInfo.label
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-1 font-mono text-xs text-foreground shadow-sm"
+            >
+              <span className={`h-2 w-2 rounded-full ${qInfo.dotClass}`} aria-hidden="true" />
+              <WifiHighIcon size={13} aria-hidden="true" />
+              <span>
+                {quality?.rttMs !== null && quality?.rttMs !== undefined
+                  ? `${String(quality.rttMs)}ms`
+                  : qInfo.label}
+              </span>
+            </div>
           </div>
         ) : null}
       </div>
