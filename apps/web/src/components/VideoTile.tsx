@@ -1,0 +1,147 @@
+import { useEffect, useRef } from 'react';
+import {
+  DesktopIcon,
+  MicrophoneSlashIcon,
+  UserCircleIcon,
+  VideoCameraSlashIcon,
+  WifiHighIcon,
+} from '@phosphor-icons/react';
+import type { PeerInfo } from '@meetsignal/shared';
+import type { PeerQualitySnapshot, QualityTier } from '../rtc/webrtc-mesh';
+
+interface VideoTileProps {
+  peer: PeerInfo;
+  stream: MediaStream | null;
+  isLocal?: boolean;
+  isScreenShare?: boolean;
+  quality?: PeerQualitySnapshot | undefined;
+}
+
+function qualityStyle(tier: QualityTier): { label: string; dotClass: string } {
+  switch (tier) {
+    case 'excellent':
+      return { label: 'Excellent', dotClass: 'bg-accent' };
+    case 'good':
+      return { label: 'Good', dotClass: 'bg-accent' };
+    case 'fair':
+      return { label: 'Fair', dotClass: 'bg-warning' };
+    case 'poor':
+      return { label: 'Poor', dotClass: 'bg-destructive' };
+    case 'connecting':
+    default:
+      return { label: 'Connecting', dotClass: 'bg-secondary' };
+  }
+}
+
+export function VideoTile({
+  peer,
+  stream,
+  isLocal = false,
+  isScreenShare = false,
+  quality,
+}: VideoTileProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+      if (stream) {
+        void el.play().catch(() => undefined);
+      }
+    }
+  }, [stream]);
+
+  const hasVideo = Boolean(stream && stream.getVideoTracks().length > 0 && !peer.videoMuted);
+  const qInfo = quality ? qualityStyle(quality.tier) : null;
+
+  return (
+    <article
+      data-testid={isLocal ? 'video-tile-local' : `video-tile-${peer.peerId}`}
+      className="relative flex aspect-video w-full flex-col justify-between overflow-hidden rounded-xl border border-border bg-card shadow-md"
+    >
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={isLocal}
+        className={`h-full w-full object-cover ${isLocal && !isScreenShare ? '-scale-x-100' : ''} ${
+          hasVideo || isScreenShare ? 'block' : 'hidden'
+        }`}
+      />
+
+      {!hasVideo && !isScreenShare ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-muted/60 p-4">
+          <UserCircleIcon
+            size={56}
+            weight="duotone"
+            className="text-secondary"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-semibold text-foreground">{peer.displayName}</p>
+          <p className="text-xs text-muted-foreground">Camera off</p>
+        </div>
+      ) : null}
+
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-2 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {peer.role === 'HOST' ? (
+            <span className="rounded-md bg-primary px-2 py-0.5 text-xs font-semibold text-on-primary shadow-sm">
+              Host
+            </span>
+          ) : null}
+          {isScreenShare ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 text-xs font-semibold text-on-accent shadow-sm">
+              <DesktopIcon size={13} aria-hidden="true" />
+              <span>Sharing</span>
+            </span>
+          ) : null}
+        </div>
+
+        {qInfo ? (
+          <div
+            title={
+              quality?.rttMs !== null && quality?.rttMs !== undefined
+                ? `${qInfo.label} (${String(quality.rttMs)} ms RTT)`
+                : qInfo.label
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-1 font-mono text-xs text-foreground shadow-sm"
+          >
+            <span className={`h-2 w-2 rounded-full ${qInfo.dotClass}`} aria-hidden="true" />
+            <WifiHighIcon size={13} aria-hidden="true" />
+            <span>
+              {quality?.rttMs !== null && quality?.rttMs !== undefined
+                ? `${String(quality.rttMs)}ms`
+                : qInfo.label}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-scrim to-transparent px-3 py-2.5">
+        <p className="truncate text-sm font-semibold text-on-scrim">
+          {peer.displayName} {isLocal ? '(You)' : ''}
+        </p>
+        <div className="flex items-center gap-1.5">
+          {peer.audioMuted ? (
+            <span
+              aria-label={`${peer.displayName} microphone muted`}
+              className="flex h-7 w-7 items-center justify-center rounded-md bg-destructive text-on-destructive"
+            >
+              <MicrophoneSlashIcon size={15} weight="bold" aria-hidden="true" />
+            </span>
+          ) : null}
+          {peer.videoMuted && !isScreenShare ? (
+            <span
+              aria-label={`${peer.displayName} camera off`}
+              className="flex h-7 w-7 items-center justify-center rounded-md bg-card text-foreground"
+            >
+              <VideoCameraSlashIcon size={15} weight="bold" aria-hidden="true" />
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+}

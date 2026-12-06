@@ -1,0 +1,481 @@
+import { useEffect, useState, type SyntheticEvent } from 'react';
+import {
+  ChatCircleTextIcon,
+  CheckIcon,
+  CopyIcon,
+  DesktopIcon,
+  LockKeyIcon,
+  LockOpenIcon,
+  MicrophoneIcon,
+  MicrophoneSlashIcon,
+  PaperPlaneRightIcon,
+  PhoneDisconnectIcon,
+  UserMinusIcon,
+  UsersThreeIcon,
+  VideoCameraIcon,
+  VideoCameraSlashIcon,
+  WarningCircleIcon,
+  XIcon,
+} from '@phosphor-icons/react';
+import type { PeerInfo } from '@meetsignal/shared';
+import type { RoomCallState } from '../state/use-room-call';
+import { VideoTile } from './VideoTile';
+
+interface CallRoomViewProps {
+  roomTitle: string;
+  roomSlug: string;
+  localStream: MediaStream | null;
+  callState: RoomCallState;
+  onToggleAudio: () => void;
+  onToggleVideo: () => void;
+  onToggleScreenShare: () => Promise<void>;
+  onSendChat: (text: string) => boolean;
+  onLeave: () => Promise<void>;
+  onKickPeer: (peerId: string) => Promise<void>;
+  onToggleLock: () => Promise<void>;
+  onCopyInvite?: () => Promise<void>;
+  onCloseRoom?: () => Promise<void>;
+}
+
+type SidePanelTab = 'chat' | 'participants' | null;
+
+export function CallRoomView({
+  roomTitle,
+  roomSlug,
+  localStream,
+  callState,
+  onToggleAudio,
+  onToggleVideo,
+  onToggleScreenShare,
+  onSendChat,
+  onLeave,
+  onKickPeer,
+  onToggleLock,
+  onCopyInvite,
+  onCloseRoom,
+}: CallRoomViewProps) {
+  const [activeTab, setActiveTab] = useState<SidePanelTab>(null);
+  const [chatDraft, setChatDraft] = useState('');
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  useEffect(() => {
+    if (!activeTab) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveTab(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeTab]);
+
+  const selfPeer: PeerInfo = callState.selfPeer ?? {
+    peerId: 'local',
+    displayName: 'You',
+    role: 'PARTICIPANT',
+    guest: false,
+    audioMuted: callState.audioMuted,
+    videoMuted: callState.videoMuted,
+    state: 'connected',
+  };
+
+  const isHost = selfPeer.role === 'HOST';
+  const totalPeers = 1 + callState.peers.length;
+  const localDisplayedStream =
+    callState.screenSharing && callState.screenStream ? callState.screenStream : localStream;
+
+  const gridColsClass =
+    totalPeers <= 1 ? 'grid-cols-1 max-w-4xl mx-auto' : 'grid-cols-1 md:grid-cols-2';
+
+  const handleSendChat = (e: SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (onSendChat(chatDraft)) {
+      setChatDraft('');
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    if (!onCopyInvite) return;
+    await onCopyInvite();
+    setCopiedInvite(true);
+    window.setTimeout(() => {
+      setCopiedInvite(false);
+    }, 2000);
+  };
+
+  return (
+    <div className="flex min-h-[calc(100vh-4.25rem)] flex-col bg-background">
+      <div className="border-b border-border bg-card/80 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-base font-bold text-foreground sm:text-lg">{roomTitle}</h1>
+            <code className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-secondary">
+              {roomSlug}
+            </code>
+            <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
+              {String(totalPeers)} / 4 Peers
+            </span>
+            {callState.locked ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2.5 py-0.5 text-xs font-semibold text-warning">
+                <LockKeyIcon size={13} aria-hidden="true" />
+                <span>Locked</span>
+              </span>
+            ) : null}
+          </div>
+
+          {isHost && onCopyInvite ? (
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopyInvite();
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-primary/50 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-secondary transition-colors duration-200 hover:bg-primary/20"
+            >
+              {copiedInvite ? (
+                <>
+                  <CheckIcon size={15} weight="bold" aria-hidden="true" />
+                  <span>Invite Copied</span>
+                </>
+              ) : (
+                <>
+                  <CopyIcon size={15} aria-hidden="true" />
+                  <span>Copy Guest Invite</span>
+                </>
+              )}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {callState.callError ? (
+        <div
+          role="alert"
+          className="mx-auto mt-3 flex w-full max-w-7xl items-center gap-2 px-4 sm:px-6"
+        >
+          <div className="flex w-full items-center gap-2 rounded-lg border border-destructive/50 bg-destructive/10 px-4 py-2.5 text-sm text-foreground">
+            <WarningCircleIcon
+              size={18}
+              weight="fill"
+              className="shrink-0 text-destructive"
+              aria-hidden="true"
+            />
+            <span>{callState.callError}</span>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="mx-auto flex w-full max-w-7xl flex-1 gap-4 p-4 sm:p-6">
+        <main className="flex-1">
+          <div className={`grid gap-4 ${gridColsClass}`}>
+            <VideoTile
+              peer={selfPeer}
+              stream={localDisplayedStream}
+              isLocal
+              isScreenShare={callState.screenSharing}
+            />
+            {callState.peers.map((peer) => (
+              <VideoTile
+                key={peer.peerId}
+                peer={peer}
+                stream={callState.remoteStreams[peer.peerId] ?? null}
+                quality={callState.qualities[peer.peerId]}
+              />
+            ))}
+          </div>
+        </main>
+
+        {activeTab ? (
+          <aside
+            aria-label={activeTab === 'chat' ? 'In-call chat' : 'Participants and host controls'}
+            className="fixed inset-x-3 bottom-24 top-20 z-30 flex flex-col rounded-xl border border-border bg-card shadow-xl lg:static lg:inset-auto lg:w-88 lg:shrink-0"
+          >
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-foreground">
+                  {activeTab === 'chat' ? 'DataChannel Chat' : 'Participants'}
+                </h2>
+                {activeTab === 'chat' ? (
+                  <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                    {String(callState.dataChannelOpenCount)} P2P open
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="Close side panel"
+                onClick={() => {
+                  setActiveTab(null);
+                }}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground"
+              >
+                <XIcon size={18} aria-hidden="true" />
+              </button>
+            </div>
+
+            {activeTab === 'chat' ? (
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                  {callState.chatMessages.length === 0 ? (
+                    <p className="text-center text-xs text-muted-foreground">
+                      No messages yet. Messages are sent peer-to-peer over WebRTC DataChannels.
+                    </p>
+                  ) : (
+                    callState.chatMessages.map((msg) => {
+                      const isSelf = msg.senderPeerId === selfPeer.peerId;
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`rounded-lg border px-3 py-2 text-sm ${
+                            isSelf
+                              ? 'ml-6 border-primary/40 bg-primary/10'
+                              : 'mr-6 border-border bg-muted'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span className="font-semibold text-foreground">{msg.senderName}</span>
+                            <span className="font-mono">
+                              {new Date(msg.sentAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <p className="mt-1 break-words text-foreground">{msg.text}</p>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleSendChat}
+                  className="flex items-center gap-2 border-t border-border p-3"
+                >
+                  <label htmlFor="chat-input" className="sr-only">
+                    Chat message
+                  </label>
+                  <input
+                    id="chat-input"
+                    type="text"
+                    value={chatDraft}
+                    onChange={(e) => {
+                      setChatDraft(e.target.value);
+                    }}
+                    placeholder="Send a P2P message..."
+                    maxLength={1000}
+                    className="min-h-[44px] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Send chat message"
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-accent px-3 text-on-accent transition-opacity duration-200 hover:opacity-90"
+                  >
+                    <PaperPlaneRightIcon size={18} weight="bold" aria-hidden="true" />
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col justify-between overflow-y-auto p-4">
+                <ul className="space-y-2.5">
+                  {[selfPeer, ...callState.peers].map((p) => {
+                    const isSelf = p.peerId === selfPeer.peerId;
+                    return (
+                      <li
+                        key={p.peerId}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {p.displayName} {isSelf ? '(You)' : ''}
+                          </p>
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {p.role} {p.guest ? '· Guest' : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {p.audioMuted ? (
+                            <MicrophoneSlashIcon
+                              size={16}
+                              className="text-destructive"
+                              aria-label="Muted"
+                            />
+                          ) : null}
+                          {isHost && !isSelf ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onKickPeer(p.peerId);
+                              }}
+                              aria-label={`Kick ${p.displayName}`}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-md bg-destructive px-3 py-1 text-xs font-semibold text-on-destructive transition-opacity duration-200 hover:opacity-90"
+                            >
+                              <UserMinusIcon size={14} aria-hidden="true" />
+                              <span>Kick</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {isHost ? (
+                  <div className="mt-6 space-y-2 border-t border-border pt-4">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Host Controls
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onToggleLock();
+                      }}
+                      className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-sm font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+                    >
+                      {callState.locked ? (
+                        <>
+                          <LockOpenIcon size={16} aria-hidden="true" />
+                          <span>Unlock Room</span>
+                        </>
+                      ) : (
+                        <>
+                          <LockKeyIcon size={16} aria-hidden="true" />
+                          <span>Lock Room</span>
+                        </>
+                      )}
+                    </button>
+                    {onCloseRoom ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onCloseRoom();
+                        }}
+                        className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-lg bg-destructive px-3 py-2 text-sm font-semibold text-on-destructive transition-opacity duration-200 hover:opacity-90"
+                      >
+                        <span>End Meeting for All</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </aside>
+        ) : null}
+      </div>
+
+      <footer className="sticky bottom-0 z-20 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={onToggleAudio}
+            aria-pressed={!callState.audioMuted}
+            aria-label={callState.audioMuted ? 'Unmute microphone' : 'Mute microphone'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              callState.audioMuted
+                ? 'border-destructive bg-destructive text-on-destructive'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            {callState.audioMuted ? (
+              <MicrophoneSlashIcon size={18} aria-hidden="true" />
+            ) : (
+              <MicrophoneIcon size={18} aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{callState.audioMuted ? 'Unmute' : 'Mute'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVideo}
+            aria-pressed={!callState.videoMuted}
+            aria-label={callState.videoMuted ? 'Turn camera on' : 'Turn camera off'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              callState.videoMuted
+                ? 'border-destructive bg-destructive text-on-destructive'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            {callState.videoMuted ? (
+              <VideoCameraSlashIcon size={18} aria-hidden="true" />
+            ) : (
+              <VideoCameraIcon size={18} aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">
+              {callState.videoMuted ? 'Start Video' : 'Stop Video'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void onToggleScreenShare();
+            }}
+            aria-pressed={callState.screenSharing}
+            aria-label={callState.screenSharing ? 'Stop screen share' : 'Share screen'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              callState.screenSharing
+                ? 'border-accent bg-accent text-on-accent'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <DesktopIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {callState.screenSharing ? 'Stop Share' : 'Share Screen'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'chat' ? null : 'chat'));
+            }}
+            aria-pressed={activeTab === 'chat'}
+            aria-label="Toggle chat panel"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              activeTab === 'chat'
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <ChatCircleTextIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">Chat</span>
+            {callState.chatMessages.length > 0 ? (
+              <span className="rounded-full bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                {String(callState.chatMessages.length)}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'participants' ? null : 'participants'));
+            }}
+            aria-pressed={activeTab === 'participants'}
+            aria-label="Toggle participants panel"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              activeTab === 'participants'
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <UsersThreeIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">People</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void onLeave();
+            }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-destructive px-4 py-2 text-sm font-semibold text-on-destructive transition-opacity duration-200 hover:opacity-90"
+          >
+            <PhoneDisconnectIcon size={18} weight="bold" aria-hidden="true" />
+            <span>Leave</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}

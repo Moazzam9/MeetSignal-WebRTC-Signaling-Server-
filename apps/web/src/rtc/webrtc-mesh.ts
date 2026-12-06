@@ -1,0 +1,482 @@
+import type { IceCandidateInitPayload } from '@meetsignal/shared';
+
+export type QualityTier = 'connecting' | 'excellent' | 'good' | 'fair' | 'poor';
+
+export interface PeerQualitySnapshot {
+  tier: QualityTier;
+  rttMs: number | null;
+  packetLossPct: number | null;
+  connectionState: RTCPeerConnectionState;
+}
+
+export interface DataChannelChatPayload {
+  id: string;
+  senderPeerId: string;
+  senderName: string;
+  text: string;
+  sentAt: string;
+}
+
+interface PeerMeshEntry {
+  remotePeerId: string;
+  pc: RTCPeerConnection;
+  polite: boolean;
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  isSettingRemoteAnswerPending: boolean;
+  remoteTracks: MediaStreamTrack[];
+  pendingIceCandidates: IceCandidateInitPayload[];
+  signalingChain: Promise<void>;
+  dataChannel: RTCDataChannel | null;
+  videoSender: RTCRtpSender | null;
+  audioSender: RTCRtpSender | null;
+}
+
+type BufferedSignalEvent =
+  | { kind: 'offer'; fromPeerId: string; sdp: string }
+  | { kind: 'answer'; fromPeerId: string; sdp: string }
+  | { kind: 'ice'; fromPeerId: string; candidate: IceCandidateInitPayload };
+
+export interface WebRtcMeshCallbacks {
+  onOffer: (targetPeerId: string, sdp: string) => void;
+  onAnswer: (targetPeerId: string, sdp: string) => void;
+  onIceCandidate: (targetPeerId: string, candidate: IceCandidateInitPayload) => void;
+  onRemoteStream: (remotePeerId: string, stream: MediaStream) => void;
+  onDataChannelMessage: (message: DataChannelChatPayload) => void;
+  onDataChannelStateChange: (openCount: number) => void;
+  onQualityUpdate: (qualities: Record<string, PeerQualitySnapshot>) => void;
+}
+
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+/**
+ * Full-mesh WebRTC peer connection manager implementing serialized Perfect Negotiation,
+ * pre-description ICE candidate buffering, DataChannel text chat, track replacement for
+ * screen sharing, and periodic getStats() quality scoring.
+ */
+export class WebRtcMeshManager {
+  private readonly peers = new Map<string, PeerMeshEntry>();
+  private readonly preSessionQueue: BufferedSignalEvent[] = [];
+  private readonly statsTimer: number;
+  private localStream: MediaStream | null = null;
+  private activeVideoTrack: MediaStreamTrack | null = null;
+  private selfPeerId = '';
+
+  constructor(
+    private readonly callbacks: WebRtcMeshCallbacks,
+    private readonly iceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS,
+  ) {
+    this.statsTimer = window.setInterval(() => {
+      void this.pollStats();
+    }, 2500);
+  }
+
+  setLocalMedia(localStream: MediaStream | null, activeVideoTrack: MediaStreamTrack | null): void {
+    this.localStream = localStream;
+    this.activeVideoTrack = activeVideoTrack;
+  }
+
+  setSessionContext(
+    selfPeerId: string,
+    localStream: MediaStream | null,
+    activeVideoTrack: MediaStreamTrack | null,
+  ): void {
+    this.selfPeerId = selfPeerId;
+    this.localStream = localStream;
+    this.activeVideoTrack = activeVideoTrack;
+
+    if (this.preSessionQueue.length > 0) {
+      const queued = this.preSessionQueue.splice(0, this.preSessionQueue.length);
+      for (const evt of queued) {
+        if (evt.kind === 'offer') {
+          void this.handleRemoteOffer(evt.fromPeerId, evt.sdp);
+        } else if (evt.kind === 'answer') {
+          void this.handleRemoteAnswer(evt.fromPeerId, evt.sdp);
+        } else {
+          void this.handleRemoteIceCandidate(evt.fromPeerId, evt.candidate);
+        }
+      }
+    }
+  }
+
+  ensurePeer(remotePeerId: string): void {
+    if (this.peers.has(remotePeerId) || !this.selfPeerId || remotePeerId === this.selfPeerId) {
+      return;
+    }
+
+    const polite = this.selfPeerId.localeCompare(remotePeerId) < 0;
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+
+    const entry: PeerMeshEntry = {
+      remotePeerId,
+      pc,
+      polite,
+      makingOffer: false,
+      ignoreOffer: false,
+      isSettingRemoteAnswerPending: false,
+      remoteTracks: [],
+      pendingIceCandidates: [],
+      signalingChain: Promise.resolve(),
+      dataChannel: null,
+      videoSender: null,
+      audioSender: null,
+    };
+
+    const audioTrack = this.localStream?.getAudioTracks()[0] ?? null;
+    if (audioTrack && this.localStream) {
+      entry.audioSender = pc.addTrack(audioTrack, this.localStream);
+    } else {
+      const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      entry.audioSender = transceiver.sender;
+    }
+
+    const videoTrack = this.activeVideoTrack ?? this.localStream?.getVideoTracks()[0] ?? null;
+    if (videoTrack) {
+      const videoOwner = new MediaStream([videoTrack]);
+      entry.videoSender = pc.addTrack(videoTrack, videoOwner);
+    } else {
+      const transceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+      entry.videoSender = transceiver.sender;
+    }
+
+    if (!polite) {
+      const dc = pc.createDataChannel('meetsignal-chat', { ordered: true });
+      this.bindDataChannel(entry, dc);
+    } else {
+      pc.ondatachannel = (event) => {
+        if (event.channel.label === 'meetsignal-chat') {
+          this.bindDataChannel(entry, event.channel);
+        }
+      };
+    }
+
+    pc.onnegotiationneeded = () => {
+      void this.enqueueSignalingTask(entry, async () => {
+        await this.handleNegotiationNeeded(entry);
+      });
+    };
+
+    pc.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      this.callbacks.onIceCandidate(remotePeerId, {
+        candidate: event.candidate.candidate,
+        sdpMid: event.candidate.sdpMid,
+        sdpMLineIndex: event.candidate.sdpMLineIndex,
+        usernameFragment: event.candidate.usernameFragment,
+      });
+    };
+
+    pc.ontrack = (event) => {
+      if (!entry.remoteTracks.some((t) => t.id === event.track.id)) {
+        entry.remoteTracks.push(event.track);
+      }
+      this.callbacks.onRemoteStream(remotePeerId, new MediaStream(entry.remoteTracks));
+    };
+
+    pc.onconnectionstatechange = () => {
+      void this.pollStats();
+    };
+
+    this.peers.set(remotePeerId, entry);
+  }
+
+  handleRemoteOffer(fromPeerId: string, sdp: string): Promise<void> {
+    if (!this.selfPeerId) {
+      this.preSessionQueue.push({ kind: 'offer', fromPeerId, sdp });
+      return Promise.resolve();
+    }
+
+    this.ensurePeer(fromPeerId);
+    const entry = this.peers.get(fromPeerId);
+    if (!entry) return Promise.resolve();
+
+    return this.enqueueSignalingTask(entry, async () => {
+      const { pc } = entry;
+      const readyForOffer =
+        !entry.makingOffer &&
+        (pc.signalingState === 'stable' || entry.isSettingRemoteAnswerPending);
+      const offerCollision = !readyForOffer;
+
+      entry.ignoreOffer = !entry.polite && offerCollision;
+      if (entry.ignoreOffer) {
+        return;
+      }
+
+      if (offerCollision && pc.signalingState === 'have-local-offer') {
+        await pc.setLocalDescription({ type: 'rollback' });
+      }
+
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      await this.flushPendingIceCandidates(entry);
+      await pc.setLocalDescription();
+      if (pc.localDescription?.type === 'answer' && pc.localDescription.sdp) {
+        this.callbacks.onAnswer(fromPeerId, pc.localDescription.sdp);
+      }
+    });
+  }
+
+  handleRemoteAnswer(fromPeerId: string, sdp: string): Promise<void> {
+    if (!this.selfPeerId) {
+      this.preSessionQueue.push({ kind: 'answer', fromPeerId, sdp });
+      return Promise.resolve();
+    }
+
+    const entry = this.peers.get(fromPeerId);
+    if (!entry) return Promise.resolve();
+
+    return this.enqueueSignalingTask(entry, async () => {
+      if (entry.pc.signalingState !== 'have-local-offer') {
+        return;
+      }
+      entry.isSettingRemoteAnswerPending = true;
+      try {
+        await entry.pc.setRemoteDescription({ type: 'answer', sdp });
+        await this.flushPendingIceCandidates(entry);
+      } finally {
+        entry.isSettingRemoteAnswerPending = false;
+      }
+    });
+  }
+
+  handleRemoteIceCandidate(fromPeerId: string, candidate: IceCandidateInitPayload): Promise<void> {
+    if (!this.selfPeerId) {
+      this.preSessionQueue.push({ kind: 'ice', fromPeerId, candidate });
+      return Promise.resolve();
+    }
+
+    this.ensurePeer(fromPeerId);
+    const entry = this.peers.get(fromPeerId);
+    if (!entry) return Promise.resolve();
+
+    return this.enqueueSignalingTask(entry, async () => {
+      if (!entry.pc.remoteDescription) {
+        entry.pendingIceCandidates.push(candidate);
+        return;
+      }
+      try {
+        await entry.pc.addIceCandidate({
+          candidate: candidate.candidate,
+          sdpMid: candidate.sdpMid ?? null,
+          sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+        });
+      } catch (error: unknown) {
+        if (!entry.ignoreOffer) {
+          throw error;
+        }
+      }
+    });
+  }
+
+  async replaceVideoTrack(track: MediaStreamTrack | null): Promise<void> {
+    this.activeVideoTrack = track;
+    await Promise.all(
+      [...this.peers.values()].map(async (entry) => {
+        if (entry.videoSender) {
+          await entry.videoSender.replaceTrack(track);
+        }
+      }),
+    );
+  }
+
+  async replaceAudioTrack(track: MediaStreamTrack | null): Promise<void> {
+    await Promise.all(
+      [...this.peers.values()].map(async (entry) => {
+        if (entry.audioSender) {
+          await entry.audioSender.replaceTrack(track);
+        }
+      }),
+    );
+  }
+
+  sendChatMessage(payload: DataChannelChatPayload): number {
+    const serialized = JSON.stringify(payload);
+    let sentCount = 0;
+    for (const entry of this.peers.values()) {
+      if (entry.dataChannel?.readyState === 'open') {
+        entry.dataChannel.send(serialized);
+        sentCount += 1;
+      }
+    }
+    return sentCount;
+  }
+
+  removePeer(remotePeerId: string): void {
+    const entry = this.peers.get(remotePeerId);
+    if (!entry) return;
+    entry.dataChannel?.close();
+    entry.pc.close();
+    this.peers.delete(remotePeerId);
+    this.notifyDataChannelCount();
+    void this.pollStats();
+  }
+
+  destroy(): void {
+    window.clearInterval(this.statsTimer);
+    this.preSessionQueue.length = 0;
+    for (const remotePeerId of [...this.peers.keys()]) {
+      this.removePeer(remotePeerId);
+    }
+  }
+
+  private enqueueSignalingTask(entry: PeerMeshEntry, task: () => Promise<void>): Promise<void> {
+    const next = entry.signalingChain.then(task);
+    entry.signalingChain = next.catch(() => undefined);
+    return next;
+  }
+
+  private async flushPendingIceCandidates(entry: PeerMeshEntry): Promise<void> {
+    if (entry.pendingIceCandidates.length === 0 || !entry.pc.remoteDescription) {
+      return;
+    }
+    const queued = entry.pendingIceCandidates.splice(0, entry.pendingIceCandidates.length);
+    for (const candidate of queued) {
+      try {
+        await entry.pc.addIceCandidate({
+          candidate: candidate.candidate,
+          sdpMid: candidate.sdpMid ?? null,
+          sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+        });
+      } catch {
+        // Ignore stale candidates from rolled-back offers
+      }
+    }
+  }
+
+  private async handleNegotiationNeeded(entry: PeerMeshEntry): Promise<void> {
+    if (entry.pc.signalingState !== 'stable') {
+      return;
+    }
+    try {
+      entry.makingOffer = true;
+      await entry.pc.setLocalDescription();
+      if (entry.pc.localDescription?.type === 'offer' && entry.pc.localDescription.sdp) {
+        this.callbacks.onOffer(entry.remotePeerId, entry.pc.localDescription.sdp);
+      }
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  private bindDataChannel(entry: PeerMeshEntry, dc: RTCDataChannel): void {
+    entry.dataChannel = dc;
+    dc.onopen = () => {
+      this.notifyDataChannelCount();
+    };
+    dc.onclose = () => {
+      this.notifyDataChannelCount();
+    };
+    dc.onmessage = (event: MessageEvent<unknown>) => {
+      if (typeof event.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(event.data) as Partial<DataChannelChatPayload>;
+        if (
+          typeof parsed.id === 'string' &&
+          typeof parsed.senderPeerId === 'string' &&
+          typeof parsed.senderName === 'string' &&
+          typeof parsed.text === 'string' &&
+          typeof parsed.sentAt === 'string'
+        ) {
+          this.callbacks.onDataChannelMessage({
+            id: parsed.id,
+            senderPeerId: parsed.senderPeerId,
+            senderName: parsed.senderName,
+            text: parsed.text,
+            sentAt: parsed.sentAt,
+          });
+        }
+      } catch {
+        // Ignore malformed non-JSON DataChannel frames
+      }
+    };
+  }
+
+  private notifyDataChannelCount(): void {
+    let openCount = 0;
+    for (const entry of this.peers.values()) {
+      if (entry.dataChannel?.readyState === 'open') {
+        openCount += 1;
+      }
+    }
+    this.callbacks.onDataChannelStateChange(openCount);
+  }
+
+  private async pollStats(): Promise<void> {
+    const snapshots: Record<string, PeerQualitySnapshot> = {};
+
+    await Promise.all(
+      [...this.peers.entries()].map(async ([peerId, entry]) => {
+        const connectionState = entry.pc.connectionState;
+        if (connectionState !== 'connected') {
+          snapshots[peerId] = {
+            tier:
+              connectionState === 'failed' || connectionState === 'disconnected'
+                ? 'poor'
+                : 'connecting',
+            rttMs: null,
+            packetLossPct: null,
+            connectionState,
+          };
+          return;
+        }
+
+        try {
+          const stats = await entry.pc.getStats();
+          let rttMs: number | null = null;
+          let packetsLost = 0;
+          let packetsReceived = 0;
+
+          stats.forEach((report: Record<string, unknown>) => {
+            if (
+              report['type'] === 'candidate-pair' &&
+              report['nominated'] === true &&
+              typeof report['currentRoundTripTime'] === 'number'
+            ) {
+              rttMs = Math.round(report['currentRoundTripTime'] * 1000);
+            }
+            if (report['type'] === 'inbound-rtp') {
+              if (typeof report['packetsLost'] === 'number') {
+                packetsLost += report['packetsLost'];
+              }
+              if (typeof report['packetsReceived'] === 'number') {
+                packetsReceived += report['packetsReceived'];
+              }
+            }
+          });
+
+          const totalPackets = packetsLost + packetsReceived;
+          const packetLossPct =
+            totalPackets > 0 ? Math.round((packetsLost / totalPackets) * 1000) / 10 : 0;
+
+          snapshots[peerId] = {
+            tier: scoreConnectionQuality(rttMs, packetLossPct),
+            rttMs,
+            packetLossPct,
+            connectionState,
+          };
+        } catch {
+          snapshots[peerId] = {
+            tier: 'good',
+            rttMs: null,
+            packetLossPct: null,
+            connectionState,
+          };
+        }
+      }),
+    );
+
+    this.callbacks.onQualityUpdate(snapshots);
+  }
+}
+
+export function scoreConnectionQuality(rttMs: number | null, packetLossPct: number): QualityTier {
+  if (packetLossPct >= 5 || (rttMs !== null && rttMs >= 300)) {
+    return 'poor';
+  }
+  if (packetLossPct >= 2 || (rttMs !== null && rttMs >= 160)) {
+    return 'fair';
+  }
+  if (rttMs !== null && rttMs <= 80 && packetLossPct < 0.5) {
+    return 'excellent';
+  }
+  return 'good';
+}

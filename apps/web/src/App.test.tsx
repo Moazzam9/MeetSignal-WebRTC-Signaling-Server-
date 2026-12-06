@@ -1,8 +1,14 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from './App';
+import { CallRoomView } from './components/CallRoomView';
+import { LoginPage } from './pages/LoginPage';
+import { StatusPage } from './pages/StatusPage';
+import { scoreConnectionQuality, WebRtcMeshManager } from './rtc/webrtc-mesh';
+import { AuthProvider } from './state/auth-context';
+import { ThemeProvider } from './state/theme-context';
 
-describe('App', () => {
+describe('StatusPage & WebRTC helpers', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -42,7 +48,11 @@ describe('App', () => {
       );
     });
 
-    render(<App />);
+    render(
+      <MemoryRouter>
+        <StatusPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Ready')).toBeInTheDocument();
@@ -50,5 +60,163 @@ describe('App', () => {
     expect(screen.getByText('Connected')).toBeInTheDocument();
     expect(screen.getByText('In-Memory Fallback')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('scores WebRTC connection quality tiers accurately', () => {
+    expect(scoreConnectionQuality(35, 0)).toBe('excellent');
+    expect(scoreConnectionQuality(110, 0.2)).toBe('good');
+    expect(scoreConnectionQuality(180, 1.0)).toBe('fair');
+    expect(scoreConnectionQuality(350, 0.5)).toBe('poor');
+    expect(scoreConnectionQuality(40, 6.0)).toBe('poor');
+  });
+
+  it('shows accessible inline and summary validation errors on LoginPage', async () => {
+    render(
+      <ThemeProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <LoginPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ThemeProvider>,
+    );
+
+    const submit = await screen.findByRole('button', { name: 'Sign In' });
+    fireEvent.click(submit);
+
+    expect(screen.getByText('Please fix the highlighted fields')).toBeInTheDocument();
+    expect(screen.getAllByRole('alert').length).toBe(3);
+    expect(screen.getAllByText('Enter a valid email address').length).toBe(2);
+    expect(screen.getAllByText('Enter your password').length).toBe(2);
+  });
+
+  it('renders CallRoomView controls, host invite button, and toggles side panels', () => {
+    const onSendChat = vi.fn(() => true);
+    render(
+      <CallRoomView
+        roomTitle="Architecture Sync"
+        roomSlug="arch-sync-1"
+        localStream={null}
+        callState={{
+          phase: 'in-call',
+          selfPeer: {
+            peerId: 'peer-host',
+            displayName: 'Moazzam',
+            role: 'HOST',
+            guest: false,
+            audioMuted: false,
+            videoMuted: false,
+            state: 'connected',
+          },
+          peers: [
+            {
+              peerId: 'peer-guest',
+              displayName: 'Alex Guest',
+              role: 'PARTICIPANT',
+              guest: true,
+              audioMuted: true,
+              videoMuted: false,
+              state: 'connected',
+            },
+          ],
+          remoteStreams: {},
+          qualities: {
+            'peer-guest': {
+              tier: 'excellent',
+              rttMs: 22,
+              packetLossPct: 0,
+              connectionState: 'connected',
+            },
+          },
+          chatMessages: [],
+          dataChannelOpenCount: 1,
+          locked: false,
+          audioMuted: false,
+          videoMuted: false,
+          screenSharing: false,
+          screenStream: null,
+          callError: null,
+          kickedReason: null,
+        }}
+        onToggleAudio={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onToggleScreenShare={vi.fn(() => Promise.resolve(undefined))}
+        onSendChat={onSendChat}
+        onLeave={vi.fn(() => Promise.resolve(undefined))}
+        onKickPeer={vi.fn(() => Promise.resolve(undefined))}
+        onToggleLock={vi.fn(() => Promise.resolve(undefined))}
+        onCopyInvite={vi.fn(() => Promise.resolve(undefined))}
+      />,
+    );
+
+    expect(screen.getByText('2 / 4 Peers')).toBeInTheDocument();
+    expect(screen.getByText('22ms')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy Guest Invite' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle chat panel' }));
+    expect(screen.getByText('DataChannel Chat')).toBeInTheDocument();
+    const input = screen.getByPlaceholderText('Send a P2P message...');
+    fireEvent.change(input, { target: { value: 'Hello P2P' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send chat message' }));
+    expect(onSendChat).toHaveBeenCalledWith('Hello P2P');
+  });
+
+  it('implements Perfect Negotiation collision handling in WebRtcMeshManager', async () => {
+    const fakePc = {
+      signalingState: 'have-local-offer',
+      connectionState: 'connected',
+      localDescription: null as RTCSessionDescriptionInit | null,
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({
+        readyState: 'open',
+        send: vi.fn(),
+        close: vi.fn(),
+      })),
+      setRemoteDescription: vi.fn(() => Promise.resolve(undefined)),
+      setLocalDescription: vi.fn(() => Promise.resolve(undefined)),
+      addIceCandidate: vi.fn(() => Promise.resolve(undefined)),
+      getStats: vi.fn(() => Promise.resolve(new Map())),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(() => ({
+      getTracks: () => [],
+      getAudioTracks: () => [],
+      getVideoTracks: () => [],
+      addTrack: vi.fn(),
+    })) as unknown as typeof MediaStream;
+
+    try {
+      const onAnswer = vi.fn();
+      const mesh = new WebRtcMeshManager({
+        onOffer: vi.fn(),
+        onAnswer,
+        onIceCandidate: vi.fn(),
+        onRemoteStream: vi.fn(),
+        onDataChannelMessage: vi.fn(),
+        onDataChannelStateChange: vi.fn(),
+        onQualityUpdate: vi.fn(),
+      });
+
+      // peer-z > peer-a, so peer-z is impolite and ignores colliding offers
+      mesh.setSessionContext('peer-z', null, null);
+      await mesh.handleRemoteOffer('peer-a', 'v=0...');
+      expect(fakePc.setRemoteDescription).not.toHaveBeenCalled();
+
+      // peer-a < peer-z, so peer-a is polite, rolls back local offer, and accepts colliding offer
+      mesh.setSessionContext('peer-a', null, null);
+      await mesh.handleRemoteOffer('peer-z', 'v=0...');
+      expect(fakePc.setLocalDescription).toHaveBeenNthCalledWith(1, { type: 'rollback' });
+      expect(fakePc.setRemoteDescription).toHaveBeenCalledTimes(1);
+      expect(fakePc.setLocalDescription).toHaveBeenCalledTimes(2);
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
   });
 });

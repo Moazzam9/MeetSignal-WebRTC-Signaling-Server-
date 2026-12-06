@@ -7,7 +7,7 @@
 ---
 
 **Project:** MeetSignal
-**Generated:** 2026-12-06 14:08:39
+**Generated:** 2026-12-06 16:41:46
 **Category:** Remote Work/Collaboration Tool
 
 ---
@@ -24,13 +24,13 @@
 | On Secondary | `#0F172A` | `--color-on-secondary` |
 | Accent/CTA | `#059669` | `--color-accent` |
 | On Accent/CTA | `#000000` | `--color-on-accent` |
-| Background | `#0F172A` | `--color-background` |
-| Foreground | `#F8FAFC` | `--color-foreground` |
-| Card | `#111827` | `--color-card` |
-| Card Foreground | `#F8FAFC` | `--color-card-foreground` |
-| Muted | `#1E293B` | `--color-muted` |
-| Muted Foreground | `#CBD5E1` | `--color-muted-foreground` |
-| Border | `#334155` | `--color-border` |
+| Background | `#F5F3FF` | `--color-background` |
+| Foreground | `#312E81` | `--color-foreground` |
+| Card | `#FFFFFF` | `--color-card` |
+| Card Foreground | `#312E81` | `--color-card-foreground` |
+| Muted | `#EBEFF9` | `--color-muted` |
+| Muted Foreground | `#475569` | `--color-muted-foreground` |
+| Border | `#E0E7FF` | `--color-border` |
 | Destructive | `#DC2626` | `--color-destructive` |
 | On Destructive | `#FFFFFF` | `--color-on-destructive` |
 | Ring | `#6366F1` | `--color-ring` |
@@ -110,7 +110,7 @@
 
 ```css
 .card {
-  background: #0F172A;
+  background: #F5F3FF;
   border-radius: 12px;
   padding: 24px;
   box-shadow: var(--shadow-md);
