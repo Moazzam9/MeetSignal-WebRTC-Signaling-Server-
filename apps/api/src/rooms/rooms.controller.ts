@@ -1,0 +1,93 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type {
+  RoomInviteResponse,
+  RoomJoinInfo,
+  RoomJoinResponse,
+  RoomSummary,
+} from '@meetsignal/shared';
+import type { AuthenticatedUser } from '../auth/auth.constants';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { AllowGuestInvite } from '../auth/decorators/public.decorator';
+import { CreateInviteDto } from './dto/create-invite.dto';
+import { CreateRoomDto } from './dto/create-room.dto';
+import { JoinRoomDto } from './dto/join-room.dto';
+import { RoomsService } from './rooms.service';
+
+@Controller('rooms')
+export class RoomsController {
+  constructor(private readonly roomsService: RoomsService) {}
+
+  @Post()
+  async createRoom(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Body() dto: CreateRoomDto,
+  ): Promise<RoomSummary> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.createRoom(user, dto);
+  }
+
+  @Get()
+  async listMyRooms(@CurrentUser() user: AuthenticatedUser | undefined): Promise<RoomSummary[]> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.listMyRooms(user.id);
+  }
+
+  @AllowGuestInvite()
+  @Get(':slug')
+  async getJoinInfo(
+    @Param('slug') slug: string,
+    @Query('invite') inviteToken: string | undefined,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<RoomJoinInfo> {
+    return this.roomsService.getJoinInfo(slug, user, inviteToken);
+  }
+
+  @AllowGuestInvite()
+  @HttpCode(HttpStatus.OK)
+  @Post(':slug/join')
+  async joinRoom(
+    @Param('slug') slug: string,
+    @Body() dto: JoinRoomDto,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<RoomJoinResponse> {
+    return this.roomsService.joinRoom(slug, user, dto);
+  }
+
+  @Post(':slug/invites')
+  async createInvite(
+    @Param('slug') slug: string,
+    @Body() dto: CreateInviteDto,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<RoomInviteResponse> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.createInvite(slug, user, dto);
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post(':slug/close')
+  async closeRoom(
+    @Param('slug') slug: string,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<RoomSummary> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.closeRoom(slug, user);
+  }
+}

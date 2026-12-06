@@ -19,6 +19,15 @@ const optionalRedisUrlSchema = z
     'must start with redis:// or rediss:// when set',
   );
 
+const booleanStringSchema = (defaultVal: boolean) =>
+  z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return defaultVal;
+      return typeof val === 'boolean' ? val : val === 'true';
+    });
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -28,9 +37,38 @@ export const envSchema = z.object({
   DIRECT_URL: postgresUrlSchema.optional(),
   REDIS_URL: optionalRedisUrlSchema,
   READINESS_TIMEOUT_MS: z.coerce.number().int().min(250).max(15000).default(5000),
+  JWT_ACCESS_SECRET: z
+    .string()
+    .trim()
+    .min(32, 'must be at least 32 characters long for HS256 signing'),
+  JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+  INVITE_SIGNING_SECRET: z
+    .string()
+    .trim()
+    .min(32, 'must be at least 32 characters long for HMAC invite signing'),
+  COOKIE_SECURE: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
+  THROTTLE_TTL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  THROTTLE_LIMIT: z.coerce.number().int().min(5).max(1000).default(60),
 });
 
-export type EnvConfig = z.infer<typeof envSchema>;
+export interface EnvConfig {
+  NODE_ENV: 'development' | 'test' | 'production';
+  PORT: number;
+  LOG_LEVEL: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
+  CORS_ORIGIN: string;
+  DATABASE_URL: string;
+  DIRECT_URL?: string | undefined;
+  REDIS_URL?: string | undefined;
+  READINESS_TIMEOUT_MS: number;
+  JWT_ACCESS_SECRET: string;
+  JWT_ACCESS_TTL_SECONDS: number;
+  REFRESH_TOKEN_TTL_DAYS: number;
+  INVITE_SIGNING_SECRET: string;
+  COOKIE_SECURE: boolean;
+  THROTTLE_TTL_MS: number;
+  THROTTLE_LIMIT: number;
+}
 
 /**
  * Validates raw environment variables at application startup and fails fast on errors
@@ -44,5 +82,16 @@ export function validateEnv(rawEnv: Record<string, unknown>): EnvConfig {
       .join('; ');
     throw new Error(`Invalid environment configuration: ${formatted}`);
   }
-  return parsed.data;
+
+  const cookieSecureParsed = booleanStringSchema(parsed.data.NODE_ENV === 'production').safeParse(
+    parsed.data.COOKIE_SECURE,
+  );
+  if (!cookieSecureParsed.success) {
+    throw new Error('Invalid environment configuration: COOKIE_SECURE: must be "true" or "false"');
+  }
+
+  return {
+    ...parsed.data,
+    COOKIE_SECURE: cookieSecureParsed.data,
+  };
 }

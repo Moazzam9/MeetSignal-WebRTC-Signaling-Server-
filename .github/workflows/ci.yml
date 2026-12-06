@@ -32,6 +32,8 @@ jobs:
       CORS_ORIGIN: http://localhost:5173
       DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/meetsignal_ci?schema=public
       DIRECT_URL: postgresql://postgres:ci_password@localhost:5432/meetsignal_ci?schema=public
+      JWT_ACCESS_SECRET: ci-only-test-jwt-access-secret-minimum-32-chars
+      INVITE_SIGNING_SECRET: ci-only-test-invite-signing-secret-min-32-chars
       VITE_API_URL: http://localhost:3001
 
     steps:

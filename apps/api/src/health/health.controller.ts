@@ -2,10 +2,12 @@ import { Controller, Get, HttpStatus, Logger, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
 import type { HealthResponse, ReadinessResponse } from '@meetsignal/shared';
+import { Public } from '../auth/decorators/public.decorator';
 import type { EnvConfig } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 
+@Public()
 @Controller()
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);

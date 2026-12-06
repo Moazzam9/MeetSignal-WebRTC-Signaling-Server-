@@ -8,10 +8,82 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+enum RoomStatus {
+  OPEN
+  CLOSED
+}
+
+enum RoomRole {
+  HOST
+  PARTICIPANT
+}
+
 model SystemMetadata {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
 
   @@map("system_metadata")
+}
+
+model User {
+  id           String         @id @default(uuid())
+  email        String         @unique
+  displayName  String
+  passwordHash String
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  refreshTokens RefreshToken[]
+  hostedRooms  Room[]         @relation("HostedRooms")
+  memberships  RoomMember[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id                String    @id @default(uuid())
+  userId            String
+  tokenFamilyId     String
+  tokenHash         String    @unique
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  replacedByTokenId String?
+  userAgent         String?
+  ipAddress         String?
+  createdAt         DateTime  @default(now())
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenFamilyId])
+  @@map("refresh_tokens")
+}
+
+model Room {
+  id           String       @id @default(uuid())
+  slug         String       @unique
+  title        String
+  hostId       String
+  status       RoomStatus   @default(OPEN)
+  passcodeHash String?
+  createdAt    DateTime     @default(now())
+  closedAt     DateTime?
+  host         User         @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
+  members      RoomMember[]
+
+  @@index([hostId])
+  @@map("rooms")
+}
+
+model RoomMember {
+  id       String   @id @default(uuid())
+  roomId   String
+  userId   String
+  role     RoomRole @default(PARTICIPANT)
+  joinedAt DateTime @default(now())
+  room     Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+  @@index([userId])
+  @@map("room_members")
 }

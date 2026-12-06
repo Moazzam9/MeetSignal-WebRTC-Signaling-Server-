@@ -3,6 +3,8 @@ import { validateEnv } from './env';
 describe('validateEnv', () => {
   const validBase = {
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/meetsignal?sslmode=require',
+    JWT_ACCESS_SECRET: 'test-jwt-access-secret-minimum-32-chars!!',
+    INVITE_SIGNING_SECRET: 'test-invite-signing-secret-min-32-chars!!',
   };
 
   it('applies defaults for optional variables', () => {
@@ -13,6 +15,16 @@ describe('validateEnv', () => {
     expect(config.CORS_ORIGIN).toBe('http://localhost:5173');
     expect(config.REDIS_URL).toBeUndefined();
     expect(config.READINESS_TIMEOUT_MS).toBe(5000);
+    expect(config.JWT_ACCESS_TTL_SECONDS).toBe(900);
+    expect(config.REFRESH_TOKEN_TTL_DAYS).toBe(7);
+    expect(config.COOKIE_SECURE).toBe(false);
+    expect(config.THROTTLE_TTL_MS).toBe(60000);
+    expect(config.THROTTLE_LIMIT).toBe(60);
+  });
+
+  it('defaults COOKIE_SECURE to true in production', () => {
+    const config = validateEnv({ ...validBase, NODE_ENV: 'production' });
+    expect(config.COOKIE_SECURE).toBe(true);
   });
 
   it('treats an empty REDIS_URL as undefined', () => {
@@ -33,12 +45,23 @@ describe('validateEnv', () => {
   });
 
   it('throws when DATABASE_URL is not a postgres URL', () => {
-    expect(() => validateEnv({ DATABASE_URL: 'mysql://localhost/db' })).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({ ...validBase, DATABASE_URL: 'mysql://localhost/db' })).toThrow(
+      /DATABASE_URL/,
+    );
   });
 
   it('throws when REDIS_URL has an invalid protocol', () => {
     expect(() => validateEnv({ ...validBase, REDIS_URL: 'http://localhost:6379' })).toThrow(
       /REDIS_URL/,
+    );
+  });
+
+  it('throws when JWT_ACCESS_SECRET or INVITE_SIGNING_SECRET is too short', () => {
+    expect(() => validateEnv({ ...validBase, JWT_ACCESS_SECRET: 'short' })).toThrow(
+      /JWT_ACCESS_SECRET/,
+    );
+    expect(() => validateEnv({ ...validBase, INVITE_SIGNING_SECRET: 'short' })).toThrow(
+      /INVITE_SIGNING_SECRET/,
     );
   });
 });

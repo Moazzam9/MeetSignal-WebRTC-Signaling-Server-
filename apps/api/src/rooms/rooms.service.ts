@@ -1,0 +1,302 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type {
+  RoomInviteResponse,
+  RoomJoinInfo,
+  RoomJoinResponse,
+  RoomRole,
+  RoomSummary,
+} from '@meetsignal/shared';
+import { randomBytes } from 'node:crypto';
+import type { AuthenticatedUser } from '../auth/auth.constants';
+import { InviteTokenService } from '../auth/invite-token.service';
+import { hashSecret, verifySecret } from '../common/password.util';
+import { PrismaService } from '../prisma/prisma.service';
+import type { CreateInviteDto } from './dto/create-invite.dto';
+import type { CreateRoomDto } from './dto/create-room.dto';
+import type { JoinRoomDto } from './dto/join-room.dto';
+
+@Injectable()
+export class RoomsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly inviteTokenService: InviteTokenService,
+  ) {}
+
+  async createRoom(user: AuthenticatedUser, dto: CreateRoomDto): Promise<RoomSummary> {
+    const passcodeHash = dto.passcode ? await hashSecret(dto.passcode) : null;
+    const slug = this.generateSlug();
+
+    const room = await this.prisma.room.create({
+      data: {
+        slug,
+        title: dto.title,
+        hostId: user.id,
+        passcodeHash,
+        members: {
+          create: {
+            userId: user.id,
+            role: 'HOST',
+          },
+        },
+      },
+      include: {
+        host: {
+          select: { displayName: true },
+        },
+      },
+    });
+
+    return {
+      id: room.id,
+      slug: room.slug,
+      title: room.title,
+      status: room.status,
+      requiresPasscode: room.passcodeHash !== null,
+      role: 'HOST',
+      hostId: room.hostId,
+      hostDisplayName: room.host.displayName,
+      createdAt: room.createdAt.toISOString(),
+      closedAt: room.closedAt ? room.closedAt.toISOString() : null,
+    };
+  }
+
+  async listMyRooms(userId: string): Promise<RoomSummary[]> {
+    const rooms = await this.prisma.room.findMany({
+      where: {
+        OR: [{ hostId: userId }, { members: { some: { userId } } }],
+      },
+      include: {
+        host: { select: { displayName: true } },
+        members: { where: { userId }, select: { role: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return rooms.map((room) => {
+      const role: RoomRole =
+        room.hostId === userId ? 'HOST' : (room.members[0]?.role ?? 'PARTICIPANT');
+
+      return {
+        id: room.id,
+        slug: room.slug,
+        title: room.title,
+        status: room.status,
+        requiresPasscode: room.passcodeHash !== null,
+        role,
+        hostId: room.hostId,
+        hostDisplayName: room.host.displayName,
+        createdAt: room.createdAt.toISOString(),
+        closedAt: room.closedAt ? room.closedAt.toISOString() : null,
+      };
+    });
+  }
+
+  async getJoinInfo(
+    slug: string,
+    callerUser: AuthenticatedUser | undefined,
+    inviteToken: string | undefined,
+  ): Promise<RoomJoinInfo> {
+    let verifiedInviteRoomId: string | undefined;
+    if (!callerUser) {
+      if (!inviteToken) {
+        throw new UnauthorizedException('Authentication or valid invite token required');
+      }
+      const verified = this.inviteTokenService.verifyInvite(inviteToken, slug);
+      verifiedInviteRoomId = verified.rid;
+    }
+
+    const room = await this.prisma.room.findUnique({
+      where: { slug },
+      include: { host: { select: { displayName: true } } },
+    });
+
+    if (!room) {
+      throw new NotFoundException('Room not found');
+    }
+
+    if (verifiedInviteRoomId !== undefined && verifiedInviteRoomId !== room.id) {
+      throw new UnauthorizedException('Invite token does not match this room');
+    }
+
+    const callerRole: RoomRole =
+      callerUser && room.hostId === callerUser.id ? 'HOST' : 'PARTICIPANT';
+
+    return {
+      id: room.id,
+      slug: room.slug,
+      title: room.title,
+      status: room.status,
+      requiresPasscode: room.passcodeHash !== null,
+      hostDisplayName: room.host.displayName,
+      callerRole,
+      authMode: callerUser ? 'user' : 'guest_invite',
+      createdAt: room.createdAt.toISOString(),
+    };
+  }
+
+  async joinRoom(
+    slug: string,
+    callerUser: AuthenticatedUser | undefined,
+    dto: JoinRoomDto,
+  ): Promise<RoomJoinResponse> {
+    let inviteRoomId: string | undefined;
+    if (!callerUser) {
+      if (!dto.inviteToken) {
+        throw new UnauthorizedException('Authentication or valid invite token required');
+      }
+      const verified = this.inviteTokenService.verifyInvite(dto.inviteToken, slug);
+      inviteRoomId = verified.rid;
+      if (!dto.guestName) {
+        throw new BadRequestException('guestName is required when joining via guest invite');
+      }
+    }
+
+    const room = await this.prisma.room.findUnique({
+      where: { slug },
+    });
+
+    if (!room) {
+      throw new NotFoundException('Room not found');
+    }
+
+    if (inviteRoomId !== undefined && inviteRoomId !== room.id) {
+      throw new UnauthorizedException('Invite token does not match this room');
+    }
+
+    if (room.status === 'CLOSED') {
+      throw new ConflictException('Room is closed');
+    }
+
+    if (room.passcodeHash !== null) {
+      if (!dto.passcode) {
+        throw new ForbiddenException('Room passcode is required');
+      }
+      const passcodeValid = await verifySecret(room.passcodeHash, dto.passcode);
+      if (!passcodeValid) {
+        throw new ForbiddenException('Invalid room passcode');
+      }
+    }
+
+    if (callerUser) {
+      const role: RoomRole = room.hostId === callerUser.id ? 'HOST' : 'PARTICIPANT';
+      const membership = await this.prisma.roomMember.upsert({
+        where: {
+          roomId_userId: {
+            roomId: room.id,
+            userId: callerUser.id,
+          },
+        },
+        update: { role },
+        create: {
+          roomId: room.id,
+          userId: callerUser.id,
+          role,
+        },
+      });
+
+      return {
+        roomId: room.id,
+        slug: room.slug,
+        title: room.title,
+        role: membership.role,
+        participantName: callerUser.displayName,
+        guest: false,
+        joinedAt: membership.joinedAt.toISOString(),
+      };
+    }
+
+    return {
+      roomId: room.id,
+      slug: room.slug,
+      title: room.title,
+      role: 'PARTICIPANT',
+      participantName: dto.guestName ?? 'Guest',
+      guest: true,
+      joinedAt: new Date().toISOString(),
+    };
+  }
+
+  async createInvite(
+    slug: string,
+    hostUser: AuthenticatedUser,
+    dto: CreateInviteDto,
+  ): Promise<RoomInviteResponse> {
+    const room = await this.prisma.room.findUnique({
+      where: { slug },
+      select: { id: true, slug: true, hostId: true, status: true },
+    });
+
+    if (!room) {
+      throw new NotFoundException('Room not found');
+    }
+
+    if (room.hostId !== hostUser.id) {
+      throw new ForbiddenException('Only the room host can create guest invite links');
+    }
+
+    if (room.status === 'CLOSED') {
+      throw new ConflictException('Cannot create invites for a closed room');
+    }
+
+    const expiresInSeconds = dto.expiresInSeconds ?? 3600;
+    const { inviteToken, expiresAt } = this.inviteTokenService.signInvite({
+      roomId: room.id,
+      slug: room.slug,
+      expiresInSeconds,
+    });
+
+    return {
+      inviteToken,
+      invitePath: `/rooms/${room.slug}?invite=${encodeURIComponent(inviteToken)}`,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  async closeRoom(slug: string, hostUser: AuthenticatedUser): Promise<RoomSummary> {
+    const room = await this.prisma.room.findUnique({
+      where: { slug },
+      include: { host: { select: { displayName: true } } },
+    });
+
+    if (!room) {
+      throw new NotFoundException('Room not found');
+    }
+
+    if (room.hostId !== hostUser.id) {
+      throw new ForbiddenException('Only the room host can close this room');
+    }
+
+    const updated =
+      room.status === 'CLOSED'
+        ? room
+        : await this.prisma.room.update({
+            where: { id: room.id },
+            data: { status: 'CLOSED', closedAt: new Date() },
+            include: { host: { select: { displayName: true } } },
+          });
+
+    return {
+      id: updated.id,
+      slug: updated.slug,
+      title: updated.title,
+      status: updated.status,
+      requiresPasscode: updated.passcodeHash !== null,
+      role: 'HOST',
+      hostId: updated.hostId,
+      hostDisplayName: updated.host.displayName,
+      createdAt: updated.createdAt.toISOString(),
+      closedAt: updated.closedAt ? updated.closedAt.toISOString() : null,
+    };
+  }
+
+  private generateSlug(): string {
+    return randomBytes(6).toString('base64url').toLowerCase();
+  }
+}
