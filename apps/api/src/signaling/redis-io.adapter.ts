@@ -62,6 +62,9 @@ export class RedisIoAdapter extends IoAdapter {
     await Promise.all([this.pubClient.connect(), this.subClient.connect()]);
     this.adapterConstructor = createAdapter(this.pubClient, this.subClient);
     this.adapterLogger.log('Socket.IO Redis adapter connected');
+    this.adapterLogger.warn(
+      'Signaling room/session state remains in-memory; run as a single API instance until distributed Redis state is implemented.',
+    );
   }
 
   override createIOServer(port: number, options?: ServerOptions): unknown {

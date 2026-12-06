@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -84,7 +84,7 @@ export interface ExpiredSessionCleanup {
 }
 
 @Injectable()
-export class SignalingService {
+export class SignalingService implements OnModuleInit {
   private readonly logger = new Logger(SignalingService.name);
   private readonly rooms = new Map<string, RoomRuntime>();
   private readonly socketToPeer = new Map<string, { roomSlug: string; peerId: string }>();
@@ -95,6 +95,15 @@ export class SignalingService {
     private readonly inviteTokenService: InviteTokenService,
     private readonly configService: ConfigService<EnvConfig, true>,
   ) {}
+
+  onModuleInit(): void {
+    const redisUrl = this.configService.get('REDIS_URL', { infer: true });
+    if (redisUrl) {
+      this.logger.warn(
+        'REDIS_URL is set, but MeetSignal signaling room/session state is held in process memory; run as a single API instance until multi-instance Redis state is built.',
+      );
+    }
+  }
 
   async authenticateHandshake(handshake: Handshake): Promise<HandshakeIdentity> {
     const auth = handshake.auth as Record<string, unknown> | undefined;

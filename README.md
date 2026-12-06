@@ -52,7 +52,7 @@ Edit `apps/api/.env` and paste your **Neon `dev` branch** connection strings (wi
 
 - `DATABASE_URL`: Neon **pooled** connection string (used at runtime)
 - `DIRECT_URL`: Neon **direct** (non-pooled) connection string (used by Prisma migrations)
-- `REDIS_URL`: Leave empty locally to use the built-in in-memory fallback, or set an Upstash `rediss://` URL.
+- `REDIS_URL`: Leave empty locally to use the built-in in-memory fallback, or set an Upstash `rediss://` URL. _(Note: authoritative signaling room, peer session, lock/kick, and WS rate-limit state currently resides in process memory, so MeetSignal **must** run as a single API instance even when `REDIS_URL` is configured; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).)_
 
 ### 3. Run initial migration and seed
 

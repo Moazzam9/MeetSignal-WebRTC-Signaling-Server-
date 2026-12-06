@@ -72,6 +72,6 @@ This document describes MeetSignal's security architecture, trust boundaries, th
 1. Set `NODE_ENV=production` and `COOKIE_SECURE=true` (HTTPS + WSS termination required).
 2. Generate distinct cryptographically random `>= 32`-character secrets for `JWT_ACCESS_SECRET`, `INVITE_SIGNING_SECRET`, `TURN_SECRET`, and `METRICS_TOKEN`.
 3. Restrict `CORS_ORIGIN` to the exact production web origin(s) (never `*`).
-4. Configure Upstash `REDIS_URL` (`rediss://...`) so Socket.IO room broadcasts and recovery share state cleanly across API instances.
+4. Run MeetSignal as a **single API instance** (`replicas = 1`): authoritative signaling room state (`SignalingService`), peer session tracking, lock/kick sets, and `SocketRateLimiter` counters currently reside in process memory; configuring `REDIS_URL` (`rediss://...`) only enables Socket.IO adapter pub/sub and logs a single-instance warning until distributed Redis signaling state is built (see `docs/ARCHITECTURE.md`).
 5. Configure hosted TURN (`TURN_URLS` + `TURN_SECRET`) with `TURN_TTL_SECONDS <= 900`.
-6. Protect `/metrics` at the ingress/Prometheus scraper using `METRICS_TOKEN`.
+6. Enforce `METRICS_TOKEN` (`>= 16` chars, mandatory when `NODE_ENV=production`) and protect `/metrics` at the ingress/Prometheus scraper.
