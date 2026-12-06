@@ -37,7 +37,7 @@ cd "MeetSignal-WebRTC-Signaling-Server-"
 npm install
 ```
 
-_(Note: `postinstall` automatically runs `prisma generate` for `@meetsignal/api`.)_
+_(Note: `postinstall` automatically builds `@meetsignal/shared` and runs `prisma generate` for `@meetsignal/api`.)_
 
 ### 2. Configure environment files (never commit `.env`)
 

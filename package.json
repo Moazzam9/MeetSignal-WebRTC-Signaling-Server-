@@ -23,7 +23,7 @@
     "migrate:deploy": "npm run migrate:deploy -w @meetsignal/api",
     "prisma:generate": "npm run prisma:generate -w @meetsignal/api",
     "seed": "npm run seed -w @meetsignal/api",
-    "postinstall": "npm run prisma:generate -w @meetsignal/api"
+    "postinstall": "npm run build -w @meetsignal/shared && npm run prisma:generate -w @meetsignal/api"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
