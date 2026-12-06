@@ -22,6 +22,7 @@ import {
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type RoomClosedEventPayload,
   type SignalingErrorCode,
   type SignalingErrorEventPayload,
   type SignalingEventName,
@@ -574,6 +575,27 @@ export class SignalingGateway
       };
       this.server.to(entry.roomSlug).emit('peer-left', leftPayload);
     }
+    this.syncRoomMetrics();
+  }
+
+  async evictRoomOnClose(roomSlug: string, closedAt: string): Promise<void> {
+    const { socketIds } = this.signalingService.closeRoomRuntime(roomSlug);
+    const payload: RoomClosedEventPayload = {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      reason: 'room-closed',
+      closedAt,
+    };
+
+    for (const socketId of socketIds) {
+      const targetSocket = this.server.sockets.sockets.get(socketId);
+      if (targetSocket) {
+        targetSocket.emit('room-closed', payload);
+        await targetSocket.leave(roomSlug);
+        targetSocket.disconnect(true);
+      }
+    }
+
     this.syncRoomMetrics();
   }
 

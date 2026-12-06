@@ -301,6 +301,14 @@ export function useRoomCall(roomSlug: string) {
               kickedReason: payload.reason ?? 'Removed by room host',
             }));
           },
+          onRoomClosed: () => {
+            cleanupResources();
+            setState((prev) => ({
+              ...prev,
+              phase: 'kicked',
+              kickedReason: 'Meeting ended by the host',
+            }));
+          },
           onError: (payload) => {
             setState((prev) => ({ ...prev, callError: payload.message }));
           },

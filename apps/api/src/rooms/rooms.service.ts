@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import type {
@@ -18,6 +19,7 @@ import type { AuthenticatedUser } from '../auth/auth.constants';
 import { InviteTokenService } from '../auth/invite-token.service';
 import { hashSecret, verifySecret } from '../common/password.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { SignalingGateway } from '../signaling/signaling.gateway';
 import type { CreateInviteDto } from './dto/create-invite.dto';
 import type { CreateRoomDto } from './dto/create-room.dto';
 import type { JoinRoomDto } from './dto/join-room.dto';
@@ -27,6 +29,7 @@ export class RoomsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inviteTokenService: InviteTokenService,
+    @Optional() private readonly signalingGateway?: SignalingGateway,
   ) {}
 
   async createRoom(user: AuthenticatedUser, dto: CreateRoomDto): Promise<RoomSummary> {
@@ -281,6 +284,11 @@ export class RoomsService {
             data: { status: 'CLOSED', closedAt: new Date() },
             include: { host: { select: { displayName: true } } },
           });
+
+    const closedAtIso = updated.closedAt
+      ? updated.closedAt.toISOString()
+      : new Date().toISOString();
+    await this.signalingGateway?.evictRoomOnClose(updated.slug, closedAtIso);
 
     return {
       id: updated.id,

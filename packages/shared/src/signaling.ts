@@ -17,6 +17,7 @@ export type SignalingEventName =
   | 'mute-state'
   | 'kick'
   | 'lock'
+  | 'room-closed'
   | 'error';
 
 export type SignalingErrorCode =
@@ -157,6 +158,13 @@ export interface LockEventPayload {
   roomSlug: string;
   locked: boolean;
   byPeerId?: string;
+}
+
+export interface RoomClosedEventPayload {
+  v: 1;
+  roomSlug: string;
+  reason: 'room-closed';
+  closedAt: string;
 }
 
 export interface SignalingErrorEventPayload {

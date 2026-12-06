@@ -315,7 +315,20 @@ Server emits `kick` directly to `targetPeerId` (adding `byPeerId`), disconnects 
 
 `reason` is one of `"left" | "kicked" | "timeout" | "room-closed" | "superseded"`.
 
-### 4.12 `error` (Server → Client)
+### 4.12 `room-closed` (Server → Active Room Sockets on REST Close)
+
+Emitted to all active sockets in the room when the host closes the room via `POST /rooms/:slug/close`, followed immediately by socket leave, disconnection, and runtime room deletion:
+
+```json
+{
+  "v": 1,
+  "roomSlug": "abc123xy",
+  "reason": "room-closed",
+  "closedAt": "2026-12-06T11:30:00.000Z"
+}
+```
+
+### 4.13 `error` (Server → Client)
 
 ```json
 {

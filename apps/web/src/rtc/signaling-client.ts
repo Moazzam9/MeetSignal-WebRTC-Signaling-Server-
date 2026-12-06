@@ -11,6 +11,7 @@ import {
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type RoomClosedEventPayload,
   type SignalingErrorEventPayload,
 } from '@meetsignal/shared';
 import { webEnv } from '../config/env';
@@ -26,6 +27,7 @@ export interface SignalingHandlers {
   onMuteState?: (payload: MuteStateEventPayload) => void;
   onLock?: (payload: LockEventPayload) => void;
   onKick?: (payload: KickEventPayload) => void;
+  onRoomClosed?: (payload: RoomClosedEventPayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
   onReconnecting?: (attempt: number) => void;
@@ -116,6 +118,10 @@ export class SignalingClient {
       socket.on('kick', (payload: KickEventPayload) => {
         this.intentionalDisconnect = true;
         handlers.onKick?.(payload);
+      });
+      socket.on('room-closed', (payload: RoomClosedEventPayload) => {
+        this.intentionalDisconnect = true;
+        handlers.onRoomClosed?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
         if (payload.code === 'DUPLICATE_SESSION') {

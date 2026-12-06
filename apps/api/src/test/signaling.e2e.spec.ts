@@ -420,4 +420,57 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     });
     expect(signalingService.getActiveRoomCount()).toBe(0);
   });
+
+  it('evicts all active sockets with room-closed and deletes runtime room when closed via REST', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('close-h@example.com', 'Host');
+    const peerToken = await registerUser('close-p@example.com', 'Peer');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const sPeer = trackSocket(await connectSocket(baseUrl, { token: peerToken }));
+
+    const hostAck = (await sHost.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(hostAck.ok).toBe(true);
+
+    const peerAck = (await sPeer.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(peerAck.ok).toBe(true);
+    expect(signalingService.getActiveRoomCount()).toBe(1);
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(2);
+
+    const hostClosedEvent = onceEvent<{
+      v: number;
+      roomSlug: string;
+      reason: string;
+      closedAt: string;
+    }>(sHost, 'room-closed', 2000);
+    const peerClosedEvent = onceEvent<{
+      v: number;
+      roomSlug: string;
+      reason: string;
+      closedAt: string;
+    }>(sPeer, 'room-closed', 2000);
+
+    const hostDisconnect = onceEvent<string>(sHost, 'disconnect', 2000);
+    const peerDisconnect = onceEvent<string>(sPeer, 'disconnect', 2000);
+
+    await request(httpServer)
+      .post(`/rooms/${room.slug}/close`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .expect(200);
+
+    const [hostPayload, peerPayload] = await Promise.all([hostClosedEvent, peerClosedEvent]);
+    expect(hostPayload).toMatchObject({ v: 1, roomSlug: room.slug, reason: 'room-closed' });
+    expect(peerPayload).toMatchObject({ v: 1, roomSlug: room.slug, reason: 'room-closed' });
+
+    await Promise.all([hostDisconnect, peerDisconnect]);
+    expect(sHost.connected).toBe(false);
+    expect(sPeer.connected).toBe(false);
+    expect(signalingService.getActiveRoomCount()).toBe(0);
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(0);
+  });
 });

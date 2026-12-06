@@ -395,6 +395,24 @@ export class SignalingService {
     };
   }
 
+  closeRoomRuntime(roomSlug: string): { socketIds: string[] } {
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      return { socketIds: [] };
+    }
+
+    const socketIds: string[] = [];
+    for (const peer of [...room.peersByPeerId.values()]) {
+      socketIds.push(peer.socketId);
+      peer.markClosed();
+      this.removePeerFromRoom(room, peer);
+    }
+
+    this.rooms.delete(room.slug);
+    this.logger.log({ roomSlug: room.slug }, 'Closed signaling room runtime on REST close');
+    return { socketIds };
+  }
+
   handleDisconnect(socketId: string): { roomSlug: string; peerId: string } | null {
     const binding = this.socketToPeer.get(socketId);
     if (!binding) {

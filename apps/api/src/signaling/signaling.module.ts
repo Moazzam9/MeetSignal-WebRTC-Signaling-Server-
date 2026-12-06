@@ -6,6 +6,6 @@ import { SignalingService } from './signaling.service';
 @Module({
   imports: [AuthModule],
   providers: [SignalingService, SignalingGateway],
-  exports: [SignalingService],
+  exports: [SignalingService, SignalingGateway],
 })
 export class SignalingModule {}
