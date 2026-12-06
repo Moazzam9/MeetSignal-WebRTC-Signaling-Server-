@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PeerInfo } from '@meetsignal/shared';
 import { fetchIceServers } from '../lib/rtc-api';
-import { captureScreenStream, stopMediaStream } from '../rtc/media-devices';
+import {
+  captureScreenStream,
+  captureSingleTrack,
+  listInputDevices,
+  stopMediaStream,
+  subscribeDeviceChange,
+  supportsAudioOutputSelection,
+  type MediaDeviceInventory,
+} from '../rtc/media-devices';
 import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-client';
 import {
   type DataChannelChatPayload,
@@ -33,6 +41,11 @@ export interface RoomCallState {
   turnConfigured: boolean;
   iceTransportPolicy: IceTransportMode;
   relayNotice: string | null;
+  devices?: MediaDeviceInventory;
+  audioOutputSupported?: boolean;
+  selectedAudioDeviceId?: string;
+  selectedVideoDeviceId?: string;
+  selectedAudioOutputId?: string;
   callError: string | null;
   kickedReason: string | null;
 }
@@ -44,6 +57,8 @@ export interface JoinCallParams {
   localStream: MediaStream | null;
   audioMuted: boolean;
   videoMuted: boolean;
+  audioDeviceId?: string;
+  videoDeviceId?: string;
 }
 
 export function useRoomCall(roomSlug: string) {
@@ -66,6 +81,11 @@ export function useRoomCall(roomSlug: string) {
     turnConfigured: true,
     iceTransportPolicy: 'all',
     relayNotice: null,
+    devices: { audioInputs: [], videoInputs: [], audioOutputs: [] },
+    audioOutputSupported: supportsAudioOutputSelection(),
+    selectedAudioDeviceId: '',
+    selectedVideoDeviceId: '',
+    selectedAudioOutputId: '',
     callError: null,
     kickedReason: null,
   });
@@ -77,8 +97,29 @@ export function useRoomCall(roomSlug: string) {
   const lastJoinParamsRef = useRef<JoinCallParams | null>(null);
   const turnConfiguredRef = useRef<boolean>(false);
   const autoRelayAttemptedRef = useRef<boolean>(false);
+  const audioMutedRef = useRef<boolean>(false);
+  const videoMutedRef = useRef<boolean>(false);
   const phaseRef = useRef<CallPhase>('pre-join');
   phaseRef.current = state.phase;
+  audioMutedRef.current = state.audioMuted;
+  videoMutedRef.current = state.videoMuted;
+
+  const refreshDevices = useCallback(async () => {
+    const inventory = await listInputDevices();
+    setState((prev) => ({
+      ...prev,
+      devices: inventory,
+      audioOutputSupported: supportsAudioOutputSelection(),
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (state.phase !== 'in-call') return;
+    void refreshDevices();
+    return subscribeDeviceChange(() => {
+      void refreshDevices();
+    });
+  }, [state.phase, refreshDevices]);
 
   const cleanupResources = useCallback(() => {
     meshRef.current?.destroy();
@@ -190,6 +231,8 @@ export function useRoomCall(roomSlug: string) {
         kickedReason: null,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
+        selectedAudioDeviceId: params.audioDeviceId ?? '',
+        selectedVideoDeviceId: params.videoDeviceId ?? '',
       }));
 
       localStreamRef.current = params.localStream;
@@ -633,6 +676,56 @@ export function useRoomCall(roomSlug: string) {
     await meshRef.current?.setIceTransportPolicy(nextPolicy);
   }, [state.iceTransportPolicy]);
 
+  const switchAudioInput = useCallback(async (deviceId: string) => {
+    try {
+      const nextTrack = await captureSingleTrack('audio', deviceId, !audioMutedRef.current);
+      if (!nextTrack) return;
+      await meshRef.current?.replaceAudioTrack(nextTrack);
+      const stream = localStreamRef.current;
+      if (stream) {
+        for (const oldTrack of stream.getAudioTracks()) {
+          stream.removeTrack(oldTrack);
+          oldTrack.stop();
+        }
+        stream.addTrack(nextTrack);
+      }
+      setState((prev) => ({ ...prev, selectedAudioDeviceId: deviceId, callError: null }));
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unable to switch microphone';
+      setState((prev) => ({ ...prev, callError: message }));
+    }
+  }, []);
+
+  const switchVideoInput = useCallback(async (deviceId: string): Promise<MediaStream | null> => {
+    try {
+      const nextTrack = await captureSingleTrack('video', deviceId, !videoMutedRef.current);
+      if (!nextTrack) return localStreamRef.current;
+      if (!screenStreamRef.current) {
+        await meshRef.current?.replaceVideoTrack(nextTrack);
+      }
+      const existing = localStreamRef.current;
+      const keptAudio = existing ? existing.getAudioTracks() : [];
+      if (existing) {
+        for (const oldTrack of existing.getVideoTracks()) {
+          existing.removeTrack(oldTrack);
+          oldTrack.stop();
+        }
+      }
+      const updatedStream = new MediaStream([...keptAudio, nextTrack]);
+      localStreamRef.current = updatedStream;
+      setState((prev) => ({ ...prev, selectedVideoDeviceId: deviceId, callError: null }));
+      return updatedStream;
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unable to switch camera';
+      setState((prev) => ({ ...prev, callError: message }));
+      return null;
+    }
+  }, []);
+
+  const selectAudioOutput = useCallback((deviceId: string) => {
+    setState((prev) => ({ ...prev, selectedAudioOutputId: deviceId }));
+  }, []);
+
   return {
     state,
     joinCall,
@@ -642,6 +735,9 @@ export function useRoomCall(roomSlug: string) {
     toggleVideo,
     toggleScreenShare,
     toggleForceRelay,
+    switchAudioInput,
+    switchVideoInput,
+    selectAudioOutput,
     sendChatMessage,
     kickPeer,
     toggleLock,

@@ -13,6 +13,7 @@ import {
   PhoneDisconnectIcon,
   PulseIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   UserMinusIcon,
   UsersThreeIcon,
   VideoCameraIcon,
@@ -35,6 +36,9 @@ interface CallRoomViewProps {
   onToggleVideo: () => void;
   onToggleScreenShare: () => Promise<void>;
   onToggleForceRelay?: () => Promise<void>;
+  onSwitchAudioInput?: (deviceId: string) => Promise<void>;
+  onSwitchVideoInput?: (deviceId: string) => Promise<void>;
+  onSelectAudioOutput?: (deviceId: string) => void;
   onSendChat: (text: string) => boolean;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
@@ -44,7 +48,7 @@ interface CallRoomViewProps {
   onRetryReconnect?: () => void;
 }
 
-type SidePanelTab = 'chat' | 'participants' | 'stats' | null;
+type SidePanelTab = 'chat' | 'participants' | 'stats' | 'devices' | null;
 
 export function CallRoomView({
   roomTitle,
@@ -55,6 +59,9 @@ export function CallRoomView({
   onToggleVideo,
   onToggleScreenShare,
   onToggleForceRelay,
+  onSwitchAudioInput,
+  onSwitchVideoInput,
+  onSelectAudioOutput,
   onSendChat,
   onLeave,
   onKickPeer,
@@ -276,6 +283,7 @@ export function CallRoomView({
                 stream={callState.remoteStreams[peer.peerId] ?? null}
                 remoteMediaState={callState.remoteMediaStates[peer.peerId]}
                 quality={callState.qualities[peer.peerId]}
+                audioSinkId={callState.selectedAudioOutputId}
               />
             ))}
           </div>
@@ -288,7 +296,9 @@ export function CallRoomView({
                 ? 'In-call chat'
                 : activeTab === 'stats'
                   ? 'Call diagnostics'
-                  : 'Participants and host controls'
+                  : activeTab === 'devices'
+                    ? 'In-call devices'
+                    : 'Participants and host controls'
             }
             className="fixed inset-x-3 bottom-24 top-20 z-30 flex flex-col rounded-xl border border-border bg-card shadow-xl lg:static lg:inset-auto lg:w-88 lg:shrink-0"
           >
@@ -299,7 +309,9 @@ export function CallRoomView({
                     ? 'DataChannel Chat'
                     : activeTab === 'stats'
                       ? 'Call Diagnostics'
-                      : 'Participants'}
+                      : activeTab === 'devices'
+                        ? 'Media Devices'
+                        : 'Participants'}
                 </h2>
                 {activeTab === 'chat' ? (
                   <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
@@ -319,7 +331,96 @@ export function CallRoomView({
               </button>
             </div>
 
-            {activeTab === 'stats' ? (
+            {activeTab === 'devices' ? (
+              <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+                <p className="text-xs text-muted-foreground">
+                  Switching microphone or camera uses live{' '}
+                  <code className="text-secondary">replaceTrack</code> without renegotiation.
+                </p>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="incall-mic-select"
+                    className="block text-xs font-semibold text-muted-foreground"
+                  >
+                    Microphone
+                  </label>
+                  <select
+                    id="incall-mic-select"
+                    value={callState.selectedAudioDeviceId ?? ''}
+                    onChange={(e) => {
+                      void onSwitchAudioInput?.(e.target.value);
+                    }}
+                    className="w-full min-h-[44px] rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  >
+                    <option value="">Default Microphone</option>
+                    {(callState.devices?.audioInputs ?? []).map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="incall-cam-select"
+                    className="block text-xs font-semibold text-muted-foreground"
+                  >
+                    Camera
+                  </label>
+                  <select
+                    id="incall-cam-select"
+                    value={callState.selectedVideoDeviceId ?? ''}
+                    onChange={(e) => {
+                      void onSwitchVideoInput?.(e.target.value);
+                    }}
+                    className="w-full min-h-[44px] rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  >
+                    <option value="">Default Camera</option>
+                    {(callState.devices?.videoInputs ?? []).map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="incall-speaker-select"
+                    className="block text-xs font-semibold text-muted-foreground"
+                  >
+                    Speaker Output
+                  </label>
+                  {callState.audioOutputSupported ? (
+                    <select
+                      id="incall-speaker-select"
+                      value={callState.selectedAudioOutputId ?? ''}
+                      onChange={(e) => {
+                        onSelectAudioOutput?.(e.target.value);
+                      }}
+                      className="w-full min-h-[44px] rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    >
+                      <option value="">System Default Speaker</option>
+                      {(callState.devices?.audioOutputs ?? []).map((d) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p
+                      role="status"
+                      className="rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
+                    >
+                      Speaker output selection (setSinkId) is not supported in this browser; using
+                      system default audio output.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : activeTab === 'stats' ? (
               <CallDiagnosticsPanel
                 roomSlug={roomSlug}
                 peers={callState.peers}
@@ -478,7 +579,7 @@ export function CallRoomView({
       </div>
 
       <footer className="sticky bottom-0 z-20 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={onToggleAudio}
@@ -622,6 +723,23 @@ export function CallRoomView({
           >
             <PulseIcon size={18} aria-hidden="true" />
             <span className="hidden sm:inline">Stats</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'devices' ? null : 'devices'));
+            }}
+            aria-pressed={activeTab === 'devices'}
+            aria-label="Toggle device settings panel"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              activeTab === 'devices'
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <SlidersHorizontalIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">Devices</span>
           </button>
 
           <button

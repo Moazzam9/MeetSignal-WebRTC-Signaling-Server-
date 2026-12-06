@@ -8,6 +8,7 @@ import {
   WifiHighIcon,
 } from '@phosphor-icons/react';
 import type { PeerInfo } from '@meetsignal/shared';
+import { applyAudioSink } from '../rtc/media-devices';
 import type { PeerQualitySnapshot, QualityTier, RemoteMediaState } from '../rtc/webrtc-mesh';
 
 interface VideoTileProps {
@@ -17,6 +18,7 @@ interface VideoTileProps {
   isLocal?: boolean;
   isScreenShare?: boolean;
   quality?: PeerQualitySnapshot | undefined;
+  audioSinkId?: string | undefined;
 }
 
 function qualityStyle(tier: QualityTier): { label: string; dotClass: string } {
@@ -42,6 +44,7 @@ export function VideoTile({
   isLocal = false,
   isScreenShare = false,
   quality,
+  audioSinkId,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -55,6 +58,12 @@ export function VideoTile({
       }
     }
   }, [stream]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || isLocal || !audioSinkId) return;
+    void applyAudioSink(el, audioSinkId);
+  }, [audioSinkId, isLocal]);
 
   const liveVideoTracks = (stream?.getVideoTracks() ?? []).filter((t) => t.readyState !== 'ended');
   const isConnecting = quality?.tier === 'connecting';

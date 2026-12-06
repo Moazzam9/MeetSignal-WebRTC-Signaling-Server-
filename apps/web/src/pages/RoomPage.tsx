@@ -31,6 +31,9 @@ export function RoomPage() {
     toggleVideo,
     toggleScreenShare,
     toggleForceRelay,
+    switchAudioInput,
+    switchVideoInput,
+    selectAudioOutput,
     sendChatMessage,
     kickPeer,
     toggleLock,
@@ -80,6 +83,8 @@ export function RoomPage() {
     localStream: MediaStream | null;
     audioMuted: boolean;
     videoMuted: boolean;
+    audioDeviceId?: string;
+    videoDeviceId?: string;
     passcode?: string;
     guestName?: string;
   }) => {
@@ -94,6 +99,8 @@ export function RoomPage() {
           refreshToken: async () => (await refreshAccessToken()) ?? '',
         },
         ...(params.passcode ? { passcode: params.passcode } : {}),
+        ...(params.audioDeviceId ? { audioDeviceId: params.audioDeviceId } : {}),
+        ...(params.videoDeviceId ? { videoDeviceId: params.videoDeviceId } : {}),
         localStream: params.localStream,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
@@ -106,6 +113,8 @@ export function RoomPage() {
         roomSlug: slug,
         auth: { inviteToken, guestName: params.guestName },
         ...(params.passcode ? { passcode: params.passcode } : {}),
+        ...(params.audioDeviceId ? { audioDeviceId: params.audioDeviceId } : {}),
+        ...(params.videoDeviceId ? { videoDeviceId: params.videoDeviceId } : {}),
         localStream: params.localStream,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
@@ -264,6 +273,12 @@ export function RoomPage() {
         onToggleVideo={toggleVideo}
         onToggleScreenShare={toggleScreenShare}
         onToggleForceRelay={toggleForceRelay}
+        onSwitchAudioInput={switchAudioInput}
+        onSwitchVideoInput={async (deviceId) => {
+          const next = await switchVideoInput(deviceId);
+          if (next) setLocalStream(next);
+        }}
+        onSelectAudioOutput={selectAudioOutput}
         onSendChat={sendChatMessage}
         onLeave={async () => {
           await leaveCall();

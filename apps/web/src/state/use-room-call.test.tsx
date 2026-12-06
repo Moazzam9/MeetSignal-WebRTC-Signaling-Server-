@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JoinAckPayload, PeerInfo } from '@meetsignal/shared';
+import type * as MediaDevicesModule from '../rtc/media-devices';
 import type { SignalingHandlers } from '../rtc/signaling-client';
 import { useRoomCall } from './use-room-call';
 
@@ -43,6 +44,8 @@ const mocks = vi.hoisted(() => {
       setSessionContext: ReturnType<typeof vi.fn>;
       syncActivePeers: ReturnType<typeof vi.fn>;
       setLocalMedia: ReturnType<typeof vi.fn>;
+      replaceAudioTrack: ReturnType<typeof vi.fn>;
+      replaceVideoTrack: ReturnType<typeof vi.fn>;
       destroy: ReturnType<typeof vi.fn>;
       sendChatMessage: ReturnType<typeof vi.fn>;
     }>,
@@ -63,6 +66,21 @@ vi.mock('../lib/rtc-api', () => ({
   fetchIceServers: mocks.fetchIceServers,
 }));
 
+vi.mock('../rtc/media-devices', async (importOriginal) => {
+  const actual = await importOriginal<typeof MediaDevicesModule>();
+  return {
+    ...actual,
+    listInputDevices: vi.fn().mockResolvedValue({
+      audioInputs: [{ deviceId: 'mic-2', label: 'USB Mic', kind: 'audioinput' }],
+      videoInputs: [{ deviceId: 'cam-2', label: 'USB Cam', kind: 'videoinput' }],
+      audioOutputs: [],
+    }),
+    captureSingleTrack: vi.fn((kind: 'audio' | 'video', deviceId: string) =>
+      Promise.resolve({ kind, id: `track-${deviceId}`, enabled: true, stop: vi.fn() }),
+    ),
+  };
+});
+
 vi.mock('../rtc/webrtc-mesh', () => ({
   WebRtcMeshManager: class {
     callbacks: Record<string, (...args: unknown[]) => void>;
@@ -78,6 +96,8 @@ vi.mock('../rtc/webrtc-mesh', () => ({
     setSessionContext = vi.fn();
     syncActivePeers = vi.fn();
     setLocalMedia = vi.fn();
+    replaceAudioTrack = vi.fn(() => Promise.resolve());
+    replaceVideoTrack = vi.fn(() => Promise.resolve());
     destroy = vi.fn();
     sendChatMessage = vi.fn();
 
@@ -162,6 +182,28 @@ describe('useRoomCall resilience & relay fallback', () => {
     });
     expect(result.current.state.iceTransportPolicy).toBe('all');
     expect(mesh.setIceTransportPolicy).toHaveBeenCalledWith('all');
+
+    const origMediaStream = globalThis.MediaStream;
+    globalThis.MediaStream = vi.fn((tracks?: MediaStreamTrack[]) => ({
+      getAudioTracks: () => (tracks ?? []).filter((t) => t.kind === 'audio'),
+      getVideoTracks: () => (tracks ?? []).filter((t) => t.kind === 'video'),
+      getTracks: () => tracks ?? [],
+      addTrack: vi.fn(),
+      removeTrack: vi.fn(),
+    })) as unknown as typeof MediaStream;
+
+    try {
+      await act(async () => {
+        await result.current.switchAudioInput('mic-2');
+        await result.current.switchVideoInput('cam-2');
+      });
+      expect(mesh.replaceAudioTrack).toHaveBeenCalledTimes(1);
+      expect(mesh.replaceVideoTrack).toHaveBeenCalledTimes(1);
+      expect(result.current.state.selectedAudioDeviceId).toBe('mic-2');
+      expect(result.current.state.selectedVideoDeviceId).toBe('cam-2');
+    } finally {
+      globalThis.MediaStream = origMediaStream;
+    }
 
     await act(async () => {
       await result.current.leaveCall();

@@ -13,6 +13,7 @@ import {
   createAudioLevelMonitor,
   listInputDevices,
   stopMediaStream,
+  subscribeDeviceChange,
   type MediaDeviceOption,
 } from '../rtc/media-devices';
 import { FormField } from './FormField';
@@ -25,6 +26,8 @@ interface DeviceCheckPanelProps {
     localStream: MediaStream | null;
     audioMuted: boolean;
     videoMuted: boolean;
+    audioDeviceId?: string;
+    videoDeviceId?: string;
     passcode?: string;
     guestName?: string;
   }) => Promise<void>;
@@ -101,8 +104,18 @@ export function DeviceCheckPanel({
 
     void initPreview();
 
+    const unsubscribeDevices = subscribeDeviceChange(() => {
+      void listInputDevices().then((devices) => {
+        if (!isAborted()) {
+          setAudioInputs(devices.audioInputs);
+          setVideoInputs(devices.videoInputs);
+        }
+      });
+    });
+
     return () => {
       controller.abort();
+      unsubscribeDevices();
       stopMeter?.();
       if (!handedOffRef.current) {
         stopMediaStream(streamRef.current);
@@ -151,6 +164,8 @@ export function DeviceCheckPanel({
         localStream: streamRef.current,
         audioMuted,
         videoMuted,
+        ...(selectedAudioId ? { audioDeviceId: selectedAudioId } : {}),
+        ...(selectedVideoId ? { videoDeviceId: selectedVideoId } : {}),
         ...(joinInfo.requiresPasscode ? { passcode: passcode.trim() } : {}),
         ...(joinInfo.authMode === 'guest_invite' ? { guestName: guestName.trim() } : {}),
       });

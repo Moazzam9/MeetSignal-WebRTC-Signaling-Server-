@@ -198,6 +198,12 @@ describe('StatusPage & WebRTC helpers', () => {
     expect(clickSpy).toHaveBeenCalledTimes(1);
     clickSpy.mockRestore();
     vi.unstubAllGlobals();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle device settings panel' }));
+    expect(screen.getByText('Media Devices')).toBeVisible();
+    expect(
+      screen.getByText(/Speaker output selection \(setSinkId\) is not supported/i),
+    ).toBeVisible();
   });
 
   it('implements Perfect Negotiation collision handling in WebRtcMeshManager', async () => {
