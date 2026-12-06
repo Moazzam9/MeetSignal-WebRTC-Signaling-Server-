@@ -176,6 +176,28 @@ describe('StatusPage & WebRTC helpers', () => {
     fireEvent.change(input, { target: { value: 'Hello P2P' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send chat message' }));
     expect(onSendChat).toHaveBeenCalledWith('Hello P2P');
+
+    const createObjectUrl = vi.fn(() => 'blob:mock-diagnostics');
+    const revokeObjectUrl = vi.fn();
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: createObjectUrl,
+      revokeObjectURL: revokeObjectUrl,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle diagnostics panel' }));
+    expect(screen.getByText('Call Diagnostics')).toBeVisible();
+    expect(screen.getByText('1280x720')).toBeVisible();
+    expect(screen.getByText('1.5 ms')).toBeVisible();
+    expect(screen.getByText('1100 kbps / 1200')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Download JSON Snapshot' }));
+    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+    vi.unstubAllGlobals();
   });
 
   it('implements Perfect Negotiation collision handling in WebRtcMeshManager', async () => {

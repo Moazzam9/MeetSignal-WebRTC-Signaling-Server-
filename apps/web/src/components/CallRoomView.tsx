@@ -11,6 +11,7 @@ import {
   MicrophoneSlashIcon,
   PaperPlaneRightIcon,
   PhoneDisconnectIcon,
+  PulseIcon,
   ShieldCheckIcon,
   UserMinusIcon,
   UsersThreeIcon,
@@ -22,6 +23,7 @@ import {
 } from '@phosphor-icons/react';
 import type { PeerInfo } from '@meetsignal/shared';
 import type { RoomCallState } from '../state/use-room-call';
+import { CallDiagnosticsPanel } from './CallDiagnosticsPanel';
 import { VideoTile } from './VideoTile';
 
 interface CallRoomViewProps {
@@ -42,7 +44,7 @@ interface CallRoomViewProps {
   onRetryReconnect?: () => void;
 }
 
-type SidePanelTab = 'chat' | 'participants' | null;
+type SidePanelTab = 'chat' | 'participants' | 'stats' | null;
 
 export function CallRoomView({
   roomTitle,
@@ -281,13 +283,23 @@ export function CallRoomView({
 
         {activeTab ? (
           <aside
-            aria-label={activeTab === 'chat' ? 'In-call chat' : 'Participants and host controls'}
+            aria-label={
+              activeTab === 'chat'
+                ? 'In-call chat'
+                : activeTab === 'stats'
+                  ? 'Call diagnostics'
+                  : 'Participants and host controls'
+            }
             className="fixed inset-x-3 bottom-24 top-20 z-30 flex flex-col rounded-xl border border-border bg-card shadow-xl lg:static lg:inset-auto lg:w-88 lg:shrink-0"
           >
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-bold text-foreground">
-                  {activeTab === 'chat' ? 'DataChannel Chat' : 'Participants'}
+                  {activeTab === 'chat'
+                    ? 'DataChannel Chat'
+                    : activeTab === 'stats'
+                      ? 'Call Diagnostics'
+                      : 'Participants'}
                 </h2>
                 {activeTab === 'chat' ? (
                   <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
@@ -307,7 +319,15 @@ export function CallRoomView({
               </button>
             </div>
 
-            {activeTab === 'chat' ? (
+            {activeTab === 'stats' ? (
+              <CallDiagnosticsPanel
+                roomSlug={roomSlug}
+                peers={callState.peers}
+                qualities={callState.qualities}
+                iceTransportPolicy={callState.iceTransportPolicy}
+                turnConfigured={callState.turnConfigured}
+              />
+            ) : activeTab === 'chat' ? (
               <div className="flex flex-1 flex-col overflow-hidden">
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {callState.chatMessages.length === 0 ? (
@@ -585,6 +605,23 @@ export function CallRoomView({
           >
             <UsersThreeIcon size={18} aria-hidden="true" />
             <span className="hidden sm:inline">People</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab((prev) => (prev === 'stats' ? null : 'stats'));
+            }}
+            aria-pressed={activeTab === 'stats'}
+            aria-label="Toggle diagnostics panel"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+              activeTab === 'stats'
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <PulseIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">Stats</span>
           </button>
 
           <button
