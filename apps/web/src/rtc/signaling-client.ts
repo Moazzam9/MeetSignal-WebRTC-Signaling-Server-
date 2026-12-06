@@ -2,6 +2,9 @@ import { io, type Socket } from 'socket.io-client';
 import {
   SIGNALING_PROTOCOL_VERSION,
   type AnswerEventPayload,
+  type ChatEventPayload,
+  type ChatHistoryAckPayload,
+  type ChatHistoryMessage,
   type IceCandidateEventPayload,
   type IceCandidateInitPayload,
   type JoinAckPayload,
@@ -26,6 +29,7 @@ export interface SignalingHandlers {
   onOffer?: (payload: OfferEventPayload) => void;
   onAnswer?: (payload: AnswerEventPayload) => void;
   onIceCandidate?: (payload: IceCandidateEventPayload) => void;
+  onChat?: (payload: ChatEventPayload) => void;
   onMuteState?: (payload: MuteStateEventPayload) => void;
   onLock?: (payload: LockEventPayload) => void;
   onKick?: (payload: KickEventPayload) => void;
@@ -131,6 +135,9 @@ export class SignalingClient {
       });
       socket.on('ice-candidate', (payload: IceCandidateEventPayload) => {
         handlers.onIceCandidate?.(payload);
+      });
+      socket.on('chat', (payload: ChatEventPayload) => {
+        handlers.onChat?.(payload);
       });
       socket.on('mute-state', (payload: MuteStateEventPayload) => {
         handlers.onMuteState?.(payload);
@@ -245,6 +252,28 @@ export class SignalingClient {
       audioMuted,
       videoMuted,
     });
+  }
+
+  sendChat(roomSlug: string, message: string, id?: string): void {
+    const socket = this.requireSocket();
+    socket.emit('chat', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      ...(id ? { id } : {}),
+      roomSlug,
+      message,
+    });
+  }
+
+  async fetchChatHistory(roomSlug: string): Promise<ChatHistoryMessage[]> {
+    const socket = this.requireSocket();
+    const res = (await socket.emitWithAck('chat-history', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+    })) as ChatHistoryAckPayload;
+    if (!res.ok) {
+      throw new Error(res.error?.message ?? 'Unable to fetch room chat history');
+    }
+    return res.messages ?? [];
   }
 
   async setRoomLock(roomSlug: string, locked: boolean): Promise<void> {

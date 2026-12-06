@@ -74,8 +74,16 @@ export const leaveEventSchema = z
 export const chatEventSchema = z
   .object({
     v: versionSchema,
+    id: z.string().trim().min(1).max(64).optional(),
     roomSlug: slugSchema,
     message: z.string().trim().min(1).max(1000),
+  })
+  .strict();
+
+export const chatHistoryEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
   })
   .strict();
 

@@ -14,6 +14,7 @@ import {
   SIGNALING_PROTOCOL_VERSION,
   type AnswerEventPayload,
   type ChatEventPayload,
+  type ChatHistoryAckPayload,
   type IceCandidateEventPayload,
   type JoinAckPayload,
   type KickEventPayload,
@@ -34,6 +35,7 @@ import { MetricsService, type SignalingOutcome } from '../metrics/metrics.servic
 import {
   answerEventSchema,
   chatEventSchema,
+  chatHistoryEventSchema,
   iceCandidateEventSchema,
   joinEventSchema,
   kickEventSchema,
@@ -71,6 +73,7 @@ export class SignalingGateway
 
   private readonly logger = new Logger(SignalingGateway.name);
   private readonly rateLimiter = new SocketRateLimiter();
+  private readonly chatRateLimiter = new SocketRateLimiter();
   private sweepTimer: NodeJS.Timeout | undefined;
 
   constructor(
@@ -116,6 +119,7 @@ export class SignalingGateway
       this.sweepTimer = undefined;
     }
     this.rateLimiter.clearAll();
+    this.chatRateLimiter.clearAll();
   }
 
   handleConnection(client: AuthenticatedSocket): void {
@@ -150,6 +154,7 @@ export class SignalingGateway
   handleDisconnect(client: AuthenticatedSocket): void {
     this.metricsService.decConnectedSockets();
     this.rateLimiter.clear(client.id);
+    this.chatRateLimiter.clear(client.id);
     this.signalingService.handleDisconnect(client.id);
     this.syncRoomMetrics();
   }
@@ -238,6 +243,7 @@ export class SignalingGateway
             peers: result.peers,
             locked: result.locked,
             resumed: result.reconnected,
+            chatHistory: result.chatHistory,
           },
         };
       } catch (error: unknown) {
@@ -326,8 +332,17 @@ export class SignalingGateway
   handleChat(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() rawPayload: unknown,
-  ): { ok: boolean } {
+  ): { ok: boolean; id?: string; sentAt?: string } {
     if (!this.consumeRateLimit(client, 'chat')) {
+      return { ok: false };
+    }
+    if (!this.chatRateLimiter.consume(client.id, 12, 10000)) {
+      this.emitError(
+        client,
+        'RATE_LIMITED',
+        'Chat rate limit exceeded (12 messages / 10000ms)',
+        'chat',
+      );
       return { ok: false };
     }
 
@@ -338,21 +353,68 @@ export class SignalingGateway
     }
 
     try {
-      const sender = this.signalingService.assertJoinedPeer(client.id, parsed.data.roomSlug);
+      const saved = this.signalingService.recordChatMessage(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.message,
+        parsed.data.id,
+      );
       const payload: ChatEventPayload = {
         v: SIGNALING_PROTOCOL_VERSION,
+        id: saved.id,
         roomSlug: parsed.data.roomSlug,
-        message: parsed.data.message,
-        fromPeerId: sender.peerId,
-        displayName: sender.displayName,
-        sentAt: new Date().toISOString(),
+        message: saved.text,
+        fromPeerId: saved.senderPeerId,
+        displayName: saved.senderName,
+        sentAt: saved.sentAt,
       };
       this.server.to(parsed.data.roomSlug).emit('chat', payload);
-      return { ok: true };
+      return { ok: true, id: saved.id, sentAt: saved.sentAt };
     } catch (error: unknown) {
       const domainErr = this.toDomainError(error);
       this.emitError(client, domainErr.code, domainErr.message, 'chat');
       return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('chat-history')
+  handleChatHistory(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): ChatHistoryAckPayload {
+    if (!this.consumeRateLimit(client, 'chat-history')) {
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: 'RATE_LIMITED', message: 'Rate limit exceeded' },
+      };
+    }
+
+    const parsed = parseVersionedPayload(chatHistoryEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'chat-history');
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: parsed.code, message: parsed.message },
+      };
+    }
+
+    try {
+      const messages = this.signalingService.getChatHistory(client.id, parsed.data.roomSlug);
+      return {
+        ok: true,
+        v: SIGNALING_PROTOCOL_VERSION,
+        messages,
+      };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'chat-history');
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: domainErr.code, message: domainErr.message },
+      };
     }
   }
 

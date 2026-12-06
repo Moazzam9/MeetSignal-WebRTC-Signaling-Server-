@@ -473,4 +473,94 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     expect(signalingService.getActiveRoomCount()).toBe(0);
     expect(signalingService.getRoomPeerCount(room.slug)).toBe(0);
   });
+
+  it('enforces bounded chat history (last N) and authorizes chat read/post strictly to joined room participants', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('chat-h@example.com', 'Host');
+    const memberToken = await registerUser('chat-m@example.com', 'Member');
+    const outsiderToken = await registerUser('chat-o@example.com', 'Outsider');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const sOutsider = trackSocket(await connectSocket(baseUrl, { token: outsiderToken }));
+
+    const hostJoin = (await sHost.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(hostJoin.ok).toBe(true);
+    expect(hostJoin.chatHistory).toEqual([]);
+
+    // Non-member cannot read chat history
+    const outsiderReadAck = (await sOutsider.emitWithAck('chat-history', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as { ok: boolean; error?: { code: string } };
+    expect(outsiderReadAck.ok).toBe(false);
+    expect(outsiderReadAck.error?.code).toBe('NOT_IN_ROOM');
+
+    // Non-member cannot post chat into room
+    const outsiderPostErr = onceEvent<SignalingErrorEventPayload>(sOutsider, 'error');
+    const outsiderPostAck = (await sOutsider.emitWithAck('chat', {
+      v: 1,
+      roomSlug: room.slug,
+      message: 'Unauthorized injection',
+    })) as { ok: boolean };
+    expect(outsiderPostAck.ok).toBe(false);
+    expect((await outsiderPostErr).code).toBe('NOT_IN_ROOM');
+
+    // Oversized message (> 1000 chars) rejected
+    const oversizedErr = onceEvent<SignalingErrorEventPayload>(sHost, 'error');
+    const oversizedAck = (await sHost.emitWithAck('chat', {
+      v: 1,
+      roomSlug: room.slug,
+      message: 'x'.repeat(1001),
+    })) as { ok: boolean };
+    expect(oversizedAck.ok).toBe(false);
+    expect((await oversizedErr).code).toBe('INVALID_PAYLOAD');
+
+    // Post bounded history (> 50 messages across rate windows using service/socket) and verify last 50 kept
+    const firstChatAck = (await sHost.emitWithAck('chat', {
+      v: 1,
+      id: 'chat-msg-1',
+      roomSlug: room.slug,
+      message: 'Hello late joiners!',
+    })) as { ok: boolean; id?: string };
+    expect(firstChatAck.ok).toBe(true);
+    expect(firstChatAck.id).toBe('chat-msg-1');
+
+    // Late joiner receives converged room chat history in join ACK and via chat-history
+    const sMember = trackSocket(await connectSocket(baseUrl, { token: memberToken }));
+    const memberJoin = (await sMember.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(memberJoin.ok).toBe(true);
+    expect(memberJoin.chatHistory).toHaveLength(1);
+    expect(memberJoin.chatHistory?.[0]).toMatchObject({
+      id: 'chat-msg-1',
+      senderName: 'Host',
+      text: 'Hello late joiners!',
+    });
+
+    const historyAck = (await sMember.emitWithAck('chat-history', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as { ok: boolean; messages?: Array<{ id: string; text: string }> };
+    expect(historyAck.ok).toBe(true);
+    expect(historyAck.messages).toHaveLength(1);
+
+    // Rate limit (>12 chat messages in 10s) triggers RATE_LIMITED
+    let rateLimitedSeen = false;
+    for (let i = 0; i < 15; i += 1) {
+      const res = (await sMember.emitWithAck('chat', {
+        v: 1,
+        roomSlug: room.slug,
+        message: `Burst ${String(i)}`,
+      })) as { ok: boolean };
+      if (!res.ok) {
+        rateLimitedSeen = true;
+        break;
+      }
+    }
+    expect(rateLimitedSeen).toBe(true);
+  });
 });

@@ -2,7 +2,9 @@ import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
+  type ChatHistoryMessage,
   MAX_ROOM_PARTICIPANTS,
+  ROOM_CHAT_HISTORY_LIMIT,
   type PeerInfo,
   type PeerLeaveReason,
   type RoomRole,
@@ -50,6 +52,7 @@ interface RoomRuntime {
   kickedKeys: Set<string>;
   peersByPeerId: Map<string, PeerSessionMachine>;
   peerIdByParticipantKey: Map<string, string>;
+  chatHistory: ChatHistoryMessage[];
 }
 
 export interface JoinRoomResult {
@@ -58,6 +61,7 @@ export interface JoinRoomResult {
   peers: PeerInfo[];
   locked: boolean;
   reconnected: boolean;
+  chatHistory: ChatHistoryMessage[];
   supersededSocketId?: string;
 }
 
@@ -241,6 +245,7 @@ export class SignalingService implements OnModuleInit {
         peers: this.listOtherPeers(room, existingPeer.peerId),
         locked: room.locked,
         reconnected: wasReconnecting,
+        chatHistory: [...room.chatHistory],
         ...(previousSocketId !== socketId && !wasReconnecting
           ? { supersededSocketId: previousSocketId }
           : {}),
@@ -284,7 +289,49 @@ export class SignalingService implements OnModuleInit {
       peers: this.listOtherPeers(room, peerId),
       locked: room.locked,
       reconnected: false,
+      chatHistory: [...room.chatHistory],
     };
+  }
+
+  recordChatMessage(
+    socketId: string,
+    roomSlug: string,
+    text: string,
+    messageId?: string,
+  ): ChatHistoryMessage {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+
+    const id = messageId && messageId.trim().length > 0 ? messageId.trim() : randomUUID();
+    const existing = room.chatHistory.find((entry) => entry.id === id);
+    if (existing) {
+      return existing;
+    }
+
+    const saved: ChatHistoryMessage = {
+      id,
+      senderPeerId: peer.peerId,
+      senderName: peer.displayName,
+      text,
+      sentAt: new Date().toISOString(),
+    };
+    room.chatHistory.push(saved);
+    while (room.chatHistory.length > ROOM_CHAT_HISTORY_LIMIT) {
+      room.chatHistory.shift();
+    }
+    return saved;
+  }
+
+  getChatHistory(socketId: string, roomSlug: string): ChatHistoryMessage[] {
+    this.assertJoinedPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    return [...room.chatHistory];
   }
 
   assertJoinedPeer(socketId: string, roomSlug: string): PeerSessionMachine {
@@ -534,6 +581,7 @@ export class SignalingService implements OnModuleInit {
       kickedKeys: new Set(),
       peersByPeerId: new Map(),
       peerIdByParticipantKey: new Map(),
+      chatHistory: [],
     };
     this.rooms.set(dbRoom.slug, created);
     return created;

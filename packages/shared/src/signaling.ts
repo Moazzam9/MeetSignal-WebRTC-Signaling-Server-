@@ -2,6 +2,7 @@ import type { RoomRole } from './rooms.js';
 
 export const SIGNALING_PROTOCOL_VERSION = 1 as const;
 export const MAX_ROOM_PARTICIPANTS = 4 as const;
+export const ROOM_CHAT_HISTORY_LIMIT = 50 as const;
 
 export type PeerSessionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -14,6 +15,7 @@ export type SignalingEventName =
   | 'peer-joined'
   | 'peer-left'
   | 'chat'
+  | 'chat-history'
   | 'mute-state'
   | 'kick'
   | 'lock'
@@ -52,6 +54,14 @@ export interface JoinEventPayload {
   passcode?: string;
 }
 
+export interface ChatHistoryMessage {
+  id: string;
+  senderPeerId: string;
+  senderName: string;
+  text: string;
+  sentAt: string;
+}
+
 export interface JoinAckPayload {
   ok: boolean;
   v: 1;
@@ -60,6 +70,7 @@ export interface JoinAckPayload {
   peers?: PeerInfo[];
   locked?: boolean;
   resumed?: boolean;
+  chatHistory?: ChatHistoryMessage[];
   error?: {
     code: SignalingErrorCode;
     message: string;
@@ -130,11 +141,27 @@ export interface PeerLeftEventPayload {
 
 export interface ChatEventPayload {
   v: 1;
+  id?: string;
   roomSlug: string;
   message: string;
   fromPeerId?: string;
   displayName?: string;
   sentAt?: string;
+}
+
+export interface ChatHistoryEventPayload {
+  v: 1;
+  roomSlug: string;
+}
+
+export interface ChatHistoryAckPayload {
+  ok: boolean;
+  v: 1;
+  messages?: ChatHistoryMessage[];
+  error?: {
+    code: SignalingErrorCode;
+    message: string;
+  };
 }
 
 export interface MuteStateEventPayload {

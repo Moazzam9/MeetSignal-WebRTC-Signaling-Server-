@@ -46,4 +46,47 @@ describe('SignalingService boot warning (P0-1)', () => {
 
     expect(warnSpy).not.toHaveBeenCalled();
   });
+
+  it('caps room chat history at ROOM_CHAT_HISTORY_LIMIT (50) and authorizes joined peers only', async () => {
+    const prisma = {
+      room: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'room-1',
+          slug: 'chat-cap-room',
+          hostId: 'user-1',
+          status: 'ACTIVE',
+          passcodeHash: null,
+        }),
+      },
+      roomMember: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+    } as unknown as PrismaService;
+
+    const service = new SignalingService(
+      prisma,
+      undefined as unknown as JwtService,
+      undefined as unknown as InviteTokenService,
+      { get: () => undefined } as unknown as ConfigService<EnvConfig, true>,
+    );
+
+    await service.joinRoom(
+      'sock-1',
+      { kind: 'user', userId: 'user-1', email: 'a@b.com', displayName: 'Host' },
+      { roomSlug: 'chat-cap-room' },
+    );
+
+    expect(() => service.getChatHistory('sock-outsider', 'chat-cap-room')).toThrow(
+      'You must join this room before signaling',
+    );
+
+    for (let i = 1; i <= 55; i += 1) {
+      service.recordChatMessage('sock-1', 'chat-cap-room', `msg-${String(i)}`, `id-${String(i)}`);
+    }
+
+    const history = service.getChatHistory('sock-1', 'chat-cap-room');
+    expect(history).toHaveLength(50);
+    expect(history[0]?.id).toBe('id-6');
+    expect(history[49]?.id).toBe('id-55');
+  });
 });

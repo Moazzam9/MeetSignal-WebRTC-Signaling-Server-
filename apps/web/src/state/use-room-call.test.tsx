@@ -113,6 +113,7 @@ vi.mock('../rtc/signaling-client', () => ({
     handlers: SignalingHandlers = {};
     joinRoom = vi.fn(() => Promise.resolve(mocks.nextJoinAck));
     sendMuteState = vi.fn();
+    sendChat = vi.fn();
     leaveRoom = vi.fn(() => Promise.resolve());
     reconnectNow = vi.fn();
     isConnected = vi.fn(() => true);
@@ -281,5 +282,36 @@ describe('useRoomCall resilience & relay fallback', () => {
     expect(signaling.reconnectNow).toHaveBeenCalled();
     expect(mesh.syncActivePeers).toHaveBeenCalledWith(['peer-guest-2']);
     expect(mesh.restartIceAll).toHaveBeenCalled();
+
+    // Chat convergence: same ID delivered by DataChannel + Socket.IO chat deduplicates cleanly
+    act(() => {
+      mesh.callbacks['onDataChannelMessage']?.({
+        id: 'conv-1',
+        senderPeerId: 'peer-guest-2',
+        senderName: 'Bob',
+        text: 'Dual delivery test',
+        sentAt: '2026-12-06T23:00:00.000Z',
+      });
+      signaling.handlers.onChat?.({
+        v: 1,
+        id: 'conv-1',
+        roomSlug: 'room-beta',
+        message: 'Dual delivery test',
+        fromPeerId: 'peer-guest-2',
+        displayName: 'Bob',
+        sentAt: '2026-12-06T23:00:00.000Z',
+      });
+      signaling.handlers.onChat?.({
+        v: 1,
+        id: 'conv-2',
+        roomSlug: 'room-beta',
+        message: 'Fallback-only message',
+        fromPeerId: 'peer-guest-2',
+        displayName: 'Bob',
+        sentAt: '2026-12-06T23:00:01.000Z',
+      });
+    });
+
+    expect(result.current.state.chatMessages.map((m) => m.id)).toEqual(['conv-1', 'conv-2']);
   });
 });

@@ -433,7 +433,8 @@ export function CallRoomView({
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {callState.chatMessages.length === 0 ? (
                     <p className="text-center text-xs text-muted-foreground">
-                      No messages yet. Messages are sent peer-to-peer over WebRTC DataChannels.
+                      No messages yet. Messages deliver over WebRTC DataChannels with room history
+                      fallback.
                     </p>
                   ) : (
                     callState.chatMessages.map((msg) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PeerInfo } from '@meetsignal/shared';
+import type { ChatHistoryMessage, PeerInfo } from '@meetsignal/shared';
 import { fetchIceServers } from '../lib/rtc-api';
 import {
   captureScreenStream,
@@ -59,6 +59,22 @@ export interface JoinCallParams {
   videoMuted: boolean;
   audioDeviceId?: string;
   videoDeviceId?: string;
+}
+
+export function mergeChatMessages(
+  existing: DataChannelChatPayload[],
+  incoming: ChatHistoryMessage[],
+): DataChannelChatPayload[] {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((m) => m.id));
+  const merged = [...existing];
+  for (const msg of incoming) {
+    if (!seen.has(msg.id)) {
+      seen.add(msg.id);
+      merged.push(msg);
+    }
+  }
+  return merged;
 }
 
 export function useRoomCall(roomSlug: string) {
@@ -205,6 +221,7 @@ export function useRoomCall(roomSlug: string) {
           Object.entries(prev.remoteStreams).filter(([id]) => activeIds.has(id)),
         ),
         locked: ack.locked ?? prev.locked,
+        chatMessages: mergeChatMessages(prev.chatMessages, ack.chatHistory ?? []),
         callError: null,
       }));
 
@@ -319,7 +336,7 @@ export function useRoomCall(roomSlug: string) {
           onDataChannelMessage: (message) => {
             setState((prev) => ({
               ...prev,
-              chatMessages: [...prev.chatMessages, message],
+              chatMessages: mergeChatMessages(prev.chatMessages, [message]),
             }));
           },
           onDataChannelStateChange: (openCount) => {
@@ -383,6 +400,22 @@ export function useRoomCall(roomSlug: string) {
             void mesh
               .handleRemoteIceCandidate(payload.fromPeerId, payload.candidate)
               .catch(() => undefined);
+          },
+          onChat: (payload) => {
+            if (!payload.fromPeerId || !payload.displayName || !payload.sentAt) return;
+            const id = payload.id ?? `${payload.fromPeerId}-${payload.sentAt}-${payload.message}`;
+            setState((prev) => ({
+              ...prev,
+              chatMessages: mergeChatMessages(prev.chatMessages, [
+                {
+                  id,
+                  senderPeerId: payload.fromPeerId ?? '',
+                  senderName: payload.displayName ?? 'Peer',
+                  text: payload.message,
+                  sentAt: payload.sentAt ?? new Date().toISOString(),
+                },
+              ]),
+            }));
           },
           onMuteState: (payload) => {
             if (!payload.peerId) return;
@@ -483,6 +516,7 @@ export function useRoomCall(roomSlug: string) {
           reconnectAttempt: 0,
           selfPeer: ack.self ?? null,
           peers: initialPeers,
+          chatMessages: mergeChatMessages([], ack.chatHistory ?? []),
           locked: ack.locked ?? false,
           callError: null,
         }));
@@ -633,13 +667,20 @@ export function useRoomCall(roomSlug: string) {
       };
 
       meshRef.current.sendChatMessage(payload);
+      if (signalingRef.current?.isConnected()) {
+        try {
+          signalingRef.current.sendChat(roomSlug, trimmed, payload.id);
+        } catch {
+          // Ignore transient signaling errors while offline; P2P delivery still attempted
+        }
+      }
       setState((prev) => ({
         ...prev,
-        chatMessages: [...prev.chatMessages, payload],
+        chatMessages: mergeChatMessages(prev.chatMessages, [payload]),
       }));
       return true;
     },
-    [state.selfPeer],
+    [roomSlug, state.selfPeer],
   );
 
   const kickPeer = useCallback(

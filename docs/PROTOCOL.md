@@ -63,10 +63,10 @@ stateDiagram-v2
 
 ## 3. Authorization & Rate Limiting Rules
 
-- **Fail-closed room scoping:** Every event (`offer`, `answer`, `ice-candidate`, `leave`, `chat`, `mute-state`, `kick`, `lock`) verifies the socket is currently `connected` in `payload.roomSlug`.
+- **Fail-closed room scoping:** Every event (`offer`, `answer`, `ice-candidate`, `leave`, `chat`, `chat-history`, `mute-state`, `kick`, `lock`) verifies the socket is currently `connected` in `payload.roomSlug`.
 - **Same-room peer targeting:** `offer`, `answer`, and `ice-candidate` verify `targetPeerId` belongs to an active peer in the **same** room (`targetPeerId !== sender.peerId`). Server overwrites/attaches authoritative `fromPeerId`.
 - **Host-only actions:** Only peers with `role: "HOST"` may emit `kick` or `lock`.
-- **Per-socket throttling:** Fixed-window rate limiter (`SIGNALING_RATE_LIMIT_MAX` events per `SIGNALING_RATE_LIMIT_WINDOW_MS`, default `30` events / `5000ms`) emits `error` (`RATE_LIMITED`) when exceeded.
+- **Per-socket throttling:** Fixed-window rate limiter (`SIGNALING_RATE_LIMIT_MAX` events per `SIGNALING_RATE_LIMIT_WINDOW_MS`, default `30` events / `5000ms`) emits `error` (`RATE_LIMITED`) when exceeded. `chat` additionally enforces a stricter 12 messages / 10000ms per-socket rate limit and a 1000-character message limit.
 
 ---
 
@@ -101,7 +101,8 @@ Success Ack (`JoinAckPayload`):
     "videoMuted": false,
     "state": "connected"
   },
-  "peers": []
+  "peers": [],
+  "chatHistory": []
 }
 ```
 
@@ -205,23 +206,27 @@ Client sends:
 
 Server relays to `targetPeerId` with `fromPeerId`.
 
-### 4.6 `chat` (Client → Server → Room)
+### 4.6 `chat` (Client → Server → Room) & `chat-history`
+
+WebRTC DataChannels remain the primary live P2P delivery path; signaling `chat` stores messages in a bounded per-room in-memory history (`ROOM_CHAT_HISTORY_LIMIT = 50`, max 1000 chars, 12 messages / 10s rate limit) and broadcasts to room peers so late joiners and peers with blocked DataChannels converge by message `id`.
 
 Client sends:
 
 ```json
 {
   "v": 1,
+  "id": "optional-client-uuid",
   "roomSlug": "abc123xy",
   "message": "Hello everyone"
 }
 ```
 
-Server broadcasts to room:
+Server authorizes joined membership (`assertJoinedPeer`), appends to bounded room history, and broadcasts to room:
 
 ```json
 {
   "v": 1,
+  "id": "optional-client-uuid",
   "roomSlug": "abc123xy",
   "message": "Hello everyone",
   "fromPeerId": "peer_9f8a7b6c5d4e",
@@ -229,6 +234,10 @@ Server broadcasts to room:
   "sentAt": "2026-12-06T11:00:00.000Z"
 }
 ```
+
+#### `chat-history` (Joined Participant → Server, with Ack)
+
+Returns the bounded room history (`{ ok: true, v: 1, messages }`). Non-members or sockets not joined to `roomSlug` are rejected with `NOT_IN_ROOM`.
 
 ### 4.7 `mute-state` (Client → Server → Room)
 
