@@ -16,7 +16,9 @@ import {
 } from '@meetsignal/shared';
 import { webEnv } from '../config/env';
 
-export type SignalingHandshakeAuth = { token: string } | { inviteToken: string; guestName: string };
+export type SignalingHandshakeAuth =
+  | { token: string; refreshToken?: () => Promise<string> }
+  | { inviteToken: string; guestName: string };
 
 export interface SignalingHandlers {
   onPeerJoined?: (payload: PeerJoinedEventPayload) => void;
@@ -46,8 +48,29 @@ export class SignalingClient {
     this.hasConnectedOnce = false;
 
     return new Promise<void>((resolve, reject) => {
+      let activeToken = 'token' in auth ? auth.token : '';
       const socket = io(webEnv.VITE_API_URL, {
-        auth,
+        auth: (cb) => {
+          if (!('token' in auth)) {
+            cb(auth);
+            return;
+          }
+          if (!this.hasConnectedOnce || typeof auth.refreshToken !== 'function') {
+            cb({ token: activeToken });
+            return;
+          }
+          void auth
+            .refreshToken()
+            .then((freshToken) => {
+              if (freshToken) {
+                activeToken = freshToken;
+              }
+              cb({ token: activeToken });
+            })
+            .catch(() => {
+              cb({ token: activeToken });
+            });
+        },
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionAttempts: 8,

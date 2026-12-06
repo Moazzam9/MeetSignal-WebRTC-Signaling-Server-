@@ -10,6 +10,7 @@ export interface AuthContextValue {
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
   withFreshToken: <T>(fn: (token: string) => Promise<T>) => Promise<T>;
+  refreshAccessToken: () => Promise<string | null>;
 }
 
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);

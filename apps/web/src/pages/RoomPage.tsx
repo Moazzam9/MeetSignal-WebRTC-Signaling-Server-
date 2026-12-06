@@ -15,7 +15,7 @@ export function RoomPage() {
   const [searchParams] = useSearchParams();
   const inviteToken = searchParams.get('invite');
 
-  const { user, accessToken, isInitializing, withFreshToken } = useAuth();
+  const { user, accessToken, isInitializing, withFreshToken, refreshAccessToken } = useAuth();
 
   const [joinInfo, setJoinInfo] = useState<RoomJoinInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(true);
@@ -88,7 +88,10 @@ export function RoomPage() {
       const freshToken = await withFreshToken((token) => Promise.resolve(token));
       await joinCall({
         roomSlug: slug,
-        auth: { token: freshToken || accessToken || '' },
+        auth: {
+          token: freshToken || accessToken || '',
+          refreshToken: async () => (await refreshAccessToken()) ?? '',
+        },
         ...(params.passcode ? { passcode: params.passcode } : {}),
         localStream: params.localStream,
         audioMuted: params.audioMuted,

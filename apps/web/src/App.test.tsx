@@ -357,6 +357,78 @@ describe('StatusPage & WebRTC helpers', () => {
     expect(onRetryReconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('defers restartIce until RTCPeerConnection signalingState returns to stable', async () => {
+    const fakePc = {
+      signalingState: 'have-local-offer' as RTCSignalingState,
+      connectionState: 'disconnected' as RTCPeerConnectionState,
+      iceConnectionState: 'disconnected' as RTCIceConnectionState,
+      localDescription: { type: 'offer', sdp: 'v=0\r\no=- deferred-ice-restart\r\n' },
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({
+        readyState: 'open',
+        send: vi.fn(),
+        close: vi.fn(),
+      })),
+      createOffer: vi.fn(() =>
+        Promise.resolve({ type: 'offer', sdp: 'v=0\r\no=- deferred-ice-restart\r\n' }),
+      ),
+      restartIce: vi.fn(),
+      setRemoteDescription: vi.fn((desc: RTCSessionDescriptionInit) => {
+        if (desc.type === 'answer') {
+          fakePc.signalingState = 'stable';
+        }
+        return Promise.resolve(undefined);
+      }),
+      setLocalDescription: vi.fn(() => Promise.resolve(undefined)),
+      addIceCandidate: vi.fn(() => Promise.resolve(undefined)),
+      getStats: vi.fn(() => Promise.resolve(new Map())),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(() => ({
+      getTracks: () => [],
+      getAudioTracks: () => [],
+      getVideoTracks: () => [],
+      addTrack: vi.fn(),
+    })) as unknown as typeof MediaStream;
+
+    try {
+      const onOffer = vi.fn();
+      const mesh = new WebRtcMeshManager({
+        onOffer,
+        onAnswer: vi.fn(),
+        onIceCandidate: vi.fn(),
+        onRemoteStream: vi.fn(),
+        onDataChannelMessage: vi.fn(),
+        onDataChannelStateChange: vi.fn(),
+        onQualityUpdate: vi.fn(),
+      });
+      mesh.setSessionContext('peer-a', null, null);
+      mesh.ensurePeer('peer-b');
+
+      // Non-stable state -> restartIce must NOT fire immediately
+      await mesh.restartIce('peer-b');
+      expect(fakePc.createOffer).not.toHaveBeenCalled();
+      expect(fakePc.restartIce).not.toHaveBeenCalled();
+      expect(onOffer).not.toHaveBeenCalled();
+
+      // Completing pending offer via remote answer returns signalingState to 'stable'
+      // and flushes the deferred ICE restart automatically
+      await mesh.handleRemoteAnswer('peer-b', 'v=0\r\no=- initial-answer\r\n');
+      expect(fakePc.restartIce).toHaveBeenCalledTimes(1);
+      expect(fakePc.createOffer).toHaveBeenCalledWith({ iceRestart: true });
+      expect(onOffer).toHaveBeenCalledWith('peer-b', 'v=0\r\no=- deferred-ice-restart\r\n');
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
+  });
+
   it('sanitizes redirect targets against open redirects', () => {
     expect(sanitizeRedirectPath('/rooms/abc-123?invite=xyz')).toBe('/rooms/abc-123?invite=xyz');
     expect(sanitizeRedirectPath('//evil.com/phish')).toBe('/');

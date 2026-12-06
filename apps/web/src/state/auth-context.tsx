@@ -126,6 +126,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         logoutAll,
         withFreshToken,
+        refreshAccessToken: performSilentRefresh,
       }}
     >
       {children}

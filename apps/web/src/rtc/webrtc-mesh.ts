@@ -28,6 +28,7 @@ interface PeerMeshEntry {
   pendingIceCandidates: IceCandidateInitPayload[];
   signalingChain: Promise<void>;
   iceRestartTimer: number | null;
+  pendingIceRestart: boolean;
   dataChannel: RTCDataChannel | null;
   videoSender: RTCRtpSender | null;
   audioSender: RTCRtpSender | null;
@@ -119,6 +120,7 @@ export class WebRtcMeshManager {
       pendingIceCandidates: [],
       signalingChain: Promise.resolve(),
       iceRestartTimer: null,
+      pendingIceRestart: false,
       dataChannel: null,
       videoSender: null,
       audioSender: null,
@@ -205,20 +207,39 @@ export class WebRtcMeshManager {
 
     await this.enqueueSignalingTask(entry, async () => {
       this.clearIceRestartTimer(entry);
-      try {
-        entry.makingOffer = true;
-        if (typeof entry.pc.restartIce === 'function') {
-          entry.pc.restartIce();
-        }
-        const offer = await entry.pc.createOffer({ iceRestart: true });
-        await entry.pc.setLocalDescription(offer);
-        if (entry.pc.localDescription?.type === 'offer' && entry.pc.localDescription.sdp) {
-          this.callbacks.onOffer(entry.remotePeerId, entry.pc.localDescription.sdp);
-        }
-      } finally {
-        entry.makingOffer = false;
-      }
+      await this.executeIceRestart(entry);
     });
+  }
+
+  private async executeIceRestart(entry: PeerMeshEntry): Promise<void> {
+    if (entry.pc.signalingState === 'closed') {
+      return;
+    }
+    if (entry.pc.signalingState !== 'stable') {
+      entry.pendingIceRestart = true;
+      return;
+    }
+
+    entry.pendingIceRestart = false;
+    try {
+      entry.makingOffer = true;
+      if (typeof entry.pc.restartIce === 'function') {
+        entry.pc.restartIce();
+      }
+      const offer = await entry.pc.createOffer({ iceRestart: true });
+      await entry.pc.setLocalDescription(offer);
+      if (entry.pc.localDescription?.type === 'offer' && entry.pc.localDescription.sdp) {
+        this.callbacks.onOffer(entry.remotePeerId, entry.pc.localDescription.sdp);
+      }
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  private async flushDeferredIceRestart(entry: PeerMeshEntry): Promise<void> {
+    if (entry.pendingIceRestart && entry.pc.signalingState === 'stable') {
+      await this.executeIceRestart(entry);
+    }
   }
 
   async restartIceAll(): Promise<void> {
@@ -257,6 +278,7 @@ export class WebRtcMeshManager {
       if (pc.localDescription?.type === 'answer' && pc.localDescription.sdp) {
         this.callbacks.onAnswer(fromPeerId, pc.localDescription.sdp);
       }
+      await this.flushDeferredIceRestart(entry);
     });
   }
 
@@ -280,6 +302,7 @@ export class WebRtcMeshManager {
       } finally {
         entry.isSettingRemoteAnswerPending = false;
       }
+      await this.flushDeferredIceRestart(entry);
     });
   }
 
