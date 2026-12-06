@@ -1,0 +1,166 @@
+import type { RoomRole } from './rooms.js';
+
+export const SIGNALING_PROTOCOL_VERSION = 1 as const;
+export const MAX_ROOM_PARTICIPANTS = 4 as const;
+
+export type PeerSessionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+
+export type SignalingEventName =
+  | 'join'
+  | 'offer'
+  | 'answer'
+  | 'ice-candidate'
+  | 'leave'
+  | 'peer-joined'
+  | 'peer-left'
+  | 'chat'
+  | 'mute-state'
+  | 'kick'
+  | 'lock'
+  | 'error';
+
+export type SignalingErrorCode =
+  | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  | 'INVALID_PAYLOAD'
+  | 'UNSUPPORTED_VERSION'
+  | 'NOT_IN_ROOM'
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_CLOSED'
+  | 'ROOM_LOCKED'
+  | 'ROOM_FULL'
+  | 'INVALID_PASSCODE'
+  | 'INVALID_TARGET'
+  | 'RATE_LIMITED'
+  | 'DUPLICATE_SESSION'
+  | 'KICKED';
+
+export interface PeerInfo {
+  peerId: string;
+  displayName: string;
+  role: RoomRole;
+  guest: boolean;
+  audioMuted: boolean;
+  videoMuted: boolean;
+  state: PeerSessionState;
+}
+
+export interface JoinEventPayload {
+  v: 1;
+  roomSlug: string;
+  passcode?: string;
+}
+
+export interface JoinAckPayload {
+  ok: boolean;
+  v: 1;
+  roomSlug?: string;
+  self?: PeerInfo;
+  peers?: PeerInfo[];
+  locked?: boolean;
+  error?: {
+    code: SignalingErrorCode;
+    message: string;
+  };
+}
+
+export interface SdpDescription {
+  type: 'offer' | 'answer';
+  sdp: string;
+}
+
+export interface OfferEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  fromPeerId?: string;
+  sdp: {
+    type: 'offer';
+    sdp: string;
+  };
+}
+
+export interface AnswerEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  fromPeerId?: string;
+  sdp: {
+    type: 'answer';
+    sdp: string;
+  };
+}
+
+export interface IceCandidateInitPayload {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+export interface IceCandidateEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  fromPeerId?: string;
+  candidate: IceCandidateInitPayload;
+}
+
+export interface LeaveEventPayload {
+  v: 1;
+  roomSlug: string;
+}
+
+export interface PeerJoinedEventPayload {
+  v: 1;
+  roomSlug: string;
+  peer: PeerInfo;
+}
+
+export type PeerLeaveReason = 'left' | 'kicked' | 'timeout' | 'room-closed' | 'superseded';
+
+export interface PeerLeftEventPayload {
+  v: 1;
+  roomSlug: string;
+  peerId: string;
+  reason: PeerLeaveReason;
+}
+
+export interface ChatEventPayload {
+  v: 1;
+  roomSlug: string;
+  message: string;
+  fromPeerId?: string;
+  displayName?: string;
+  sentAt?: string;
+}
+
+export interface MuteStateEventPayload {
+  v: 1;
+  roomSlug: string;
+  audioMuted: boolean;
+  videoMuted: boolean;
+  peerId?: string;
+}
+
+export interface KickEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  reason?: string;
+  byPeerId?: string;
+}
+
+export interface LockEventPayload {
+  v: 1;
+  roomSlug: string;
+  locked: boolean;
+  byPeerId?: string;
+}
+
+export interface SignalingErrorEventPayload {
+  v: 1;
+  code: SignalingErrorCode;
+  message: string;
+  event?: SignalingEventName;
+}

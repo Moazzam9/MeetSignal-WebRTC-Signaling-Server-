@@ -1,0 +1,423 @@
+import { type INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { type AddressInfo } from 'node:net';
+import { Test } from '@nestjs/testing';
+import { io, type Socket } from 'socket.io-client';
+import request from 'supertest';
+import type {
+  AnswerEventPayload,
+  AuthTokenResponse,
+  ChatEventPayload,
+  IceCandidateEventPayload,
+  JoinAckPayload,
+  KickEventPayload,
+  LockEventPayload,
+  MuteStateEventPayload,
+  OfferEventPayload,
+  PeerJoinedEventPayload,
+  PeerLeftEventPayload,
+  RoomInviteResponse,
+  RoomSummary,
+  SignalingErrorEventPayload,
+} from '@meetsignal/shared';
+import { AppModule } from '../app.module';
+import { configureApp } from '../app.setup';
+import { validateEnv } from '../config/env';
+import { PrismaService } from '../prisma/prisma.service';
+import { RedisIoAdapter } from '../signaling/redis-io.adapter';
+import { SignalingService } from '../signaling/signaling.service';
+import { createInMemoryPrisma } from './in-memory-prisma';
+
+function onceEvent<T>(socket: Socket, event: string, timeoutMs = 4000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off(event, onEvent);
+      reject(new Error(`Timed out waiting for socket event "${event}"`));
+    }, timeoutMs);
+
+    const onEvent = (payload: T) => {
+      clearTimeout(timer);
+      resolve(payload);
+    };
+
+    socket.once(event, onEvent);
+  });
+}
+
+function connectSocket(baseUrl: string, auth: Record<string, string>): Promise<Socket> {
+  return new Promise<Socket>((resolve, reject) => {
+    const client = io(baseUrl, {
+      auth,
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+
+    const timer = setTimeout(() => {
+      client.close();
+      reject(new Error('Timed out connecting socket'));
+    }, 4000);
+
+    client.once('connect', () => {
+      clearTimeout(timer);
+      resolve(client);
+    });
+
+    client.once('connect_error', (err) => {
+      clearTimeout(timer);
+      client.close();
+      reject(err);
+    });
+  });
+}
+
+describe('SignalingGateway E2E (socket.io-client)', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+  let httpServer: Parameters<typeof request>[0];
+  let signalingService: SignalingService;
+  const openSockets: Socket[] = [];
+  const envBackup = { ...process.env };
+
+  beforeEach(async () => {
+    process.env['NODE_ENV'] = 'test';
+    process.env['LOG_LEVEL'] = 'fatal';
+    process.env['CORS_ORIGIN'] = 'http://localhost:5173';
+    process.env['DATABASE_URL'] = 'postgresql://user:pass@localhost:5432/meetsignal';
+    process.env['JWT_ACCESS_SECRET'] = 'e2e-test-jwt-access-secret-min-32-chars!!';
+    process.env['JWT_ACCESS_TTL_SECONDS'] = '900';
+    process.env['REFRESH_TOKEN_TTL_DAYS'] = '7';
+    process.env['INVITE_SIGNING_SECRET'] = 'e2e-test-invite-signing-secret-32-chars!!';
+    process.env['COOKIE_SECURE'] = 'false';
+    process.env['THROTTLE_TTL_MS'] = '60000';
+    process.env['THROTTLE_LIMIT'] = '200';
+    process.env['SIGNALING_RECONNECT_GRACE_MS'] = '150';
+    process.env['SIGNALING_SESSION_TTL_MS'] = '30000';
+    process.env['SIGNALING_CLEANUP_INTERVAL_MS'] = '60';
+    process.env['SIGNALING_RATE_LIMIT_MAX'] = '25';
+    process.env['SIGNALING_RATE_LIMIT_WINDOW_MS'] = '5000';
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(ConfigService)
+      .useValue(new ConfigService(validateEnv(process.env)))
+      .overrideProvider(PrismaService)
+      .useValue(createInMemoryPrisma())
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    const configService = configureApp(app);
+    const adapter = new RedisIoAdapter(app, configService);
+    app.useWebSocketAdapter(adapter);
+    await app.init();
+    await app.listen(0);
+
+    const rawServer = app.getHttpServer() as { address: () => AddressInfo | string | null };
+    const address = rawServer.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${String(address.port)}`;
+    httpServer = rawServer as Parameters<typeof request>[0];
+    signalingService = app.get(SignalingService);
+  });
+
+  afterEach(async () => {
+    for (const sock of openSockets.splice(0)) {
+      if (sock.connected) {
+        sock.disconnect();
+      }
+      sock.close();
+    }
+    await app.close();
+    process.env = { ...envBackup };
+  });
+
+  async function registerAndCreateRoom(
+    email: string,
+    displayName: string,
+    passcode?: string,
+  ): Promise<{ token: string; room: RoomSummary }> {
+    const regRes = await request(httpServer)
+      .post('/auth/register')
+      .send({ email, displayName, password: 'Password123!' })
+      .expect(201);
+    const token = (regRes.body as AuthTokenResponse).accessToken;
+
+    const roomRes = await request(httpServer)
+      .post('/rooms')
+      .set('Authorization', `Bearer ${token}`)
+      .send(
+        passcode
+          ? { title: `${displayName}'s Room`, passcode }
+          : { title: `${displayName}'s Room` },
+      )
+      .expect(201);
+
+    return { token, room: roomRes.body as RoomSummary };
+  }
+
+  async function registerUser(email: string, displayName: string): Promise<string> {
+    const regRes = await request(httpServer)
+      .post('/auth/register')
+      .send({ email, displayName, password: 'Password123!' })
+      .expect(201);
+    return (regRes.body as AuthTokenResponse).accessToken;
+  }
+
+  function trackSocket(socket: Socket): Socket {
+    openSockets.push(socket);
+    return socket;
+  }
+
+  it('rejects unauthenticated and tampered handshake connections', async () => {
+    await expect(connectSocket(baseUrl, {})).rejects.toThrow();
+    await expect(connectSocket(baseUrl, { token: 'not-a-valid-jwt' })).rejects.toThrow();
+    await expect(
+      connectSocket(baseUrl, { inviteToken: 'bad.invite', guestName: 'Guest' }),
+    ).rejects.toThrow();
+  });
+
+  it('completes two-peer join, offer/answer/ICE relay, chat, mute-state, and leave cleanup', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('host@example.com', 'Host');
+    const guestRes = await request(httpServer)
+      .post(`/rooms/${room.slug}/invites`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({})
+      .expect(201);
+    const inviteToken = (guestRes.body as RoomInviteResponse).inviteToken;
+
+    const hostSock = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const hostJoin = (await hostSock.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(hostJoin.ok).toBe(true);
+    const hostPeerId = hostJoin.self?.peerId ?? '';
+    expect(hostJoin.self?.role).toBe('HOST');
+
+    const peerJoinedPromise = onceEvent<PeerJoinedEventPayload>(hostSock, 'peer-joined');
+    const guestSock = trackSocket(
+      await connectSocket(baseUrl, { inviteToken, guestName: 'Guest Bob' }),
+    );
+    const guestJoin = (await guestSock.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(guestJoin.ok).toBe(true);
+    const guestPeerId = guestJoin.self?.peerId ?? '';
+    expect(guestJoin.self?.guest).toBe(true);
+    expect(guestJoin.peers).toHaveLength(1);
+
+    const peerJoined = await peerJoinedPromise;
+    expect(peerJoined.peer.peerId).toBe(guestPeerId);
+
+    // Full Offer / Answer / ICE-Candidate relay
+    const offerPromise = onceEvent<OfferEventPayload>(guestSock, 'offer');
+    await hostSock.emitWithAck('offer', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: guestPeerId,
+      sdp: { type: 'offer', sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n' },
+    });
+    const relayedOffer = await offerPromise;
+    expect(relayedOffer.fromPeerId).toBe(hostPeerId);
+    expect(relayedOffer.sdp.type).toBe('offer');
+
+    const answerPromise = onceEvent<AnswerEventPayload>(hostSock, 'answer');
+    await guestSock.emitWithAck('answer', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: hostPeerId,
+      sdp: { type: 'answer', sdp: 'v=0\r\no=- 2 1 IN IP4 127.0.0.1\r\n' },
+    });
+    const relayedAnswer = await answerPromise;
+    expect(relayedAnswer.fromPeerId).toBe(guestPeerId);
+    expect(relayedAnswer.sdp.type).toBe('answer');
+
+    const icePromise = onceEvent<IceCandidateEventPayload>(guestSock, 'ice-candidate');
+    await hostSock.emitWithAck('ice-candidate', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: guestPeerId,
+      candidate: {
+        candidate: 'candidate:1 1 UDP 2122252543 127.0.0.1 50000 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      },
+    });
+    const relayedIce = await icePromise;
+    expect(relayedIce.fromPeerId).toBe(hostPeerId);
+    expect(relayedIce.candidate.sdpMid).toBe('0');
+
+    // Chat & mute-state broadcast
+    const chatPromise = onceEvent<ChatEventPayload>(guestSock, 'chat');
+    await hostSock.emitWithAck('chat', { v: 1, roomSlug: room.slug, message: 'Hello Bob' });
+    const chatEvent = await chatPromise;
+    expect(chatEvent.message).toBe('Hello Bob');
+    expect(chatEvent.fromPeerId).toBe(hostPeerId);
+
+    const mutePromise = onceEvent<MuteStateEventPayload>(hostSock, 'mute-state');
+    await guestSock.emitWithAck('mute-state', {
+      v: 1,
+      roomSlug: room.slug,
+      audioMuted: true,
+      videoMuted: false,
+    });
+    const muteEvent = await mutePromise;
+    expect(muteEvent.peerId).toBe(guestPeerId);
+    expect(muteEvent.audioMuted).toBe(true);
+
+    // Leave & room cleanup when empty
+    const peerLeftPromise = onceEvent<PeerLeftEventPayload>(hostSock, 'peer-left');
+    await guestSock.emitWithAck('leave', { v: 1, roomSlug: room.slug });
+    const leftEvent = await peerLeftPromise;
+    expect(leftEvent.peerId).toBe(guestPeerId);
+    expect(leftEvent.reason).toBe('left');
+
+    await hostSock.emitWithAck('leave', { v: 1, roomSlug: room.slug });
+    expect(signalingService.getActiveRoomCount()).toBe(0);
+  });
+
+  it('blocks unauthorized signaling into unjoined rooms and cross-room signaling', async () => {
+    const { token: t1, room: room1 } = await registerAndCreateRoom('u1@example.com', 'User1');
+    const { token: t2, room: room2 } = await registerAndCreateRoom('u2@example.com', 'User2');
+
+    const s1 = trackSocket(await connectSocket(baseUrl, { token: t1 }));
+    const s2 = trackSocket(await connectSocket(baseUrl, { token: t2 }));
+
+    // s1 hasn't joined any room yet -> offer must fail with NOT_IN_ROOM
+    const unjoinedErr = onceEvent<SignalingErrorEventPayload>(s1, 'error');
+    const unjoinedAck = (await s1.emitWithAck('offer', {
+      v: 1,
+      roomSlug: room1.slug,
+      targetPeerId: 'peer_fake',
+      sdp: { type: 'offer', sdp: 'v=0' },
+    })) as { ok: boolean };
+    expect(unjoinedAck.ok).toBe(false);
+    expect((await unjoinedErr).code).toBe('NOT_IN_ROOM');
+
+    // Join different rooms -> s1 cannot signal into room2 or target s2
+    await s1.emitWithAck('join', { v: 1, roomSlug: room1.slug });
+    const s2Join = (await s2.emitWithAck('join', { v: 1, roomSlug: room2.slug })) as JoinAckPayload;
+
+    const crossRoomErr = onceEvent<SignalingErrorEventPayload>(s1, 'error');
+    await s1.emitWithAck('offer', {
+      v: 1,
+      roomSlug: room2.slug,
+      targetPeerId: s2Join.self?.peerId ?? '',
+      sdp: { type: 'offer', sdp: 'v=0' },
+    });
+    expect((await crossRoomErr).code).toBe('NOT_IN_ROOM');
+
+    const crossTargetErr = onceEvent<SignalingErrorEventPayload>(s1, 'error');
+    await s1.emitWithAck('offer', {
+      v: 1,
+      roomSlug: room1.slug,
+      targetPeerId: s2Join.self?.peerId ?? '',
+      sdp: { type: 'offer', sdp: 'v=0' },
+    });
+    expect((await crossTargetErr).code).toBe('INVALID_TARGET');
+  });
+
+  it('enforces 4-participant room limit, host lock, host kick, and duplicate-tab supersede', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('h@example.com', 'Host');
+    const t2 = await registerUser('p2@example.com', 'P2');
+    const t3 = await registerUser('p3@example.com', 'P3');
+    const t4 = await registerUser('p4@example.com', 'P4');
+    const t5 = await registerUser('p5@example.com', 'P5');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    expect(
+      ((await sHost.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+
+    // Duplicate-tab for host supersedes sHost without consuming a 2nd slot
+    const supersededErr = onceEvent<SignalingErrorEventPayload>(sHost, 'error');
+    const sHostTab2 = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const hostTab2Ack = (await sHostTab2.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(hostTab2Ack.ok).toBe(true);
+    expect((await supersededErr).code).toBe('DUPLICATE_SESSION');
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(1);
+
+    const s2 = trackSocket(await connectSocket(baseUrl, { token: t2 }));
+    const s3 = trackSocket(await connectSocket(baseUrl, { token: t3 }));
+    const s4 = trackSocket(await connectSocket(baseUrl, { token: t4 }));
+    const s5 = trackSocket(await connectSocket(baseUrl, { token: t5 }));
+
+    const s2Ack = (await s2.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload;
+    expect(s2Ack.ok).toBe(true);
+    expect(
+      ((await s3.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+    expect(
+      ((await s4.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+
+    // 5th participant rejected by 4-participant room limit
+    const s5Ack = (await s5.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload;
+    expect(s5Ack.ok).toBe(false);
+    expect(s5Ack.error?.code).toBe('ROOM_FULL');
+
+    // Non-host cannot kick or lock
+    const nonHostErr = onceEvent<SignalingErrorEventPayload>(s2, 'error');
+    await s2.emitWithAck('lock', { v: 1, roomSlug: room.slug, locked: true });
+    expect((await nonHostErr).code).toBe('FORBIDDEN');
+
+    // Host kicks s2 -> s2 receives kick and remaining peers receive peer-left
+    const kickedNotice = onceEvent<KickEventPayload>(s2, 'kick');
+    const leftNotice = onceEvent<PeerLeftEventPayload>(sHostTab2, 'peer-left');
+    await sHostTab2.emitWithAck('kick', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: s2Ack.self?.peerId ?? '',
+      reason: 'Disruptive',
+    });
+    expect((await kickedNotice).reason).toBe('Disruptive');
+    expect((await leftNotice).reason).toBe('kicked');
+
+    // Host locks room -> s5 cannot join due to ROOM_LOCKED
+    const lockEvent = onceEvent<LockEventPayload>(s3, 'lock');
+    await sHostTab2.emitWithAck('lock', { v: 1, roomSlug: room.slug, locked: true });
+    expect((await lockEvent).locked).toBe(true);
+
+    const lockedAck = (await s5.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(lockedAck.ok).toBe(false);
+    expect(lockedAck.error?.code).toBe('ROOM_LOCKED');
+  });
+
+  it('cleans up stale reconnecting session and empty room after abrupt disconnect', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('stale-h@example.com', 'Host');
+    const t2 = await registerUser('stale-p@example.com', 'Peer');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    await sHost.emitWithAck('join', { v: 1, roomSlug: room.slug });
+
+    const sPeer = trackSocket(await connectSocket(baseUrl, { token: t2 }));
+    const peerJoin = (await sPeer.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+
+    // Abrupt disconnect without leave -> sweeper emits peer-left(timeout) after grace window
+    const timeoutLeftPromise = onceEvent<PeerLeftEventPayload>(sHost, 'peer-left', 3000);
+    sPeer.disconnect();
+
+    const leftEvent = await timeoutLeftPromise;
+    expect(leftEvent.peerId).toBe(peerJoin.self?.peerId);
+    expect(leftEvent.peerId).toBe(peerJoin.self?.peerId);
+    expect(leftEvent.reason).toBe('timeout');
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(1);
+
+    // Host abruptly disconnects too -> entire room is cleaned up after grace window
+    sHost.disconnect();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 350);
+    });
+    expect(signalingService.getActiveRoomCount()).toBe(0);
+  });
+});

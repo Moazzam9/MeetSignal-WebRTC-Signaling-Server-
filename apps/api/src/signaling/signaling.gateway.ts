@@ -1,0 +1,558 @@
+import { Logger, type OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  ConnectedSocket,
+  MessageBody,
+  type OnGatewayConnection,
+  type OnGatewayDisconnect,
+  type OnGatewayInit,
+  SubscribeMessage,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
+import {
+  SIGNALING_PROTOCOL_VERSION,
+  type AnswerEventPayload,
+  type ChatEventPayload,
+  type IceCandidateEventPayload,
+  type JoinAckPayload,
+  type KickEventPayload,
+  type LockEventPayload,
+  type MuteStateEventPayload,
+  type OfferEventPayload,
+  type PeerJoinedEventPayload,
+  type PeerLeftEventPayload,
+  type SignalingErrorCode,
+  type SignalingErrorEventPayload,
+  type SignalingEventName,
+} from '@meetsignal/shared';
+import type { DefaultEventsMap, Server, Socket } from 'socket.io';
+import type { EnvConfig } from '../config/env';
+import {
+  answerEventSchema,
+  chatEventSchema,
+  iceCandidateEventSchema,
+  joinEventSchema,
+  kickEventSchema,
+  leaveEventSchema,
+  lockEventSchema,
+  muteStateEventSchema,
+  offerEventSchema,
+  parseVersionedPayload,
+} from './signaling.schemas';
+import {
+  type HandshakeIdentity,
+  SignalingDomainError,
+  SignalingService,
+} from './signaling.service';
+import { SocketRateLimiter } from './socket-rate-limiter';
+
+interface SignalingSocketData {
+  identity?: HandshakeIdentity;
+}
+
+type AuthenticatedSocket = Socket<
+  DefaultEventsMap,
+  DefaultEventsMap,
+  DefaultEventsMap,
+  SignalingSocketData
+>;
+
+@WebSocketGateway()
+export class SignalingGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
+{
+  @WebSocketServer()
+  private server!: Server;
+
+  private readonly logger = new Logger(SignalingGateway.name);
+  private readonly rateLimiter = new SocketRateLimiter();
+  private sweepTimer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly signalingService: SignalingService,
+    private readonly configService: ConfigService<EnvConfig, true>,
+  ) {}
+
+  afterInit(server: Server): void {
+    server.use((socket, next) => {
+      void this.signalingService
+        .authenticateHandshake(socket.handshake)
+        .then((identity) => {
+          (socket.data as SignalingSocketData).identity = identity;
+          next();
+        })
+        .catch((error: unknown) => {
+          const code = error instanceof SignalingDomainError ? error.code : 'UNAUTHORIZED';
+          const message = error instanceof Error ? error.message : 'Unauthorized';
+          this.logger.warn({ socketId: socket.id, code }, 'Rejected WebSocket handshake');
+          next(new Error(`${code}: ${message}`));
+        });
+    });
+
+    const intervalMs = this.configService.get('SIGNALING_CLEANUP_INTERVAL_MS', { infer: true });
+    this.sweepTimer = setInterval(() => {
+      this.cleanupExpiredSessions();
+    }, intervalMs);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer !== undefined) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+    }
+    this.rateLimiter.clearAll();
+  }
+
+  handleConnection(client: AuthenticatedSocket): void {
+    if (!client.data.identity) {
+      client.disconnect(true);
+      return;
+    }
+
+    client.conn.on('packet', () => {
+      this.signalingService.touchSocket(client.id);
+    });
+  }
+
+  handleDisconnect(client: AuthenticatedSocket): void {
+    this.rateLimiter.clear(client.id);
+    this.signalingService.handleDisconnect(client.id);
+  }
+
+  @SubscribeMessage('join')
+  async handleJoin(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<JoinAckPayload> {
+    if (!this.consumeRateLimit(client, 'join')) {
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: 'RATE_LIMITED', message: 'Rate limit exceeded' },
+      };
+    }
+
+    const identity = client.data.identity;
+    if (!identity) {
+      this.emitError(client, 'UNAUTHORIZED', 'Unauthenticated socket', 'join');
+      client.disconnect(true);
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: 'UNAUTHORIZED', message: 'Unauthenticated socket' },
+      };
+    }
+
+    const parsed = parseVersionedPayload(joinEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'join');
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: parsed.code, message: parsed.message },
+      };
+    }
+
+    try {
+      const result = await this.signalingService.joinRoom(client.id, identity, parsed.data);
+
+      if (result.supersededSocketId) {
+        const previousSocket = this.server.sockets.sockets.get(result.supersededSocketId);
+        if (previousSocket) {
+          this.emitError(
+            previousSocket,
+            'DUPLICATE_SESSION',
+            'Session superseded by a newer tab or window',
+            'join',
+          );
+          await previousSocket.leave(result.roomSlug);
+          previousSocket.disconnect(true);
+        }
+      }
+
+      await client.join(result.roomSlug);
+
+      if (!result.reconnected && !result.supersededSocketId) {
+        const joinedEvent: PeerJoinedEventPayload = {
+          v: SIGNALING_PROTOCOL_VERSION,
+          roomSlug: result.roomSlug,
+          peer: result.self,
+        };
+        client.to(result.roomSlug).emit('peer-joined', joinedEvent);
+      }
+
+      return {
+        ok: true,
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        self: result.self,
+        peers: result.peers,
+        locked: result.locked,
+      };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'join');
+      return {
+        ok: false,
+        v: SIGNALING_PROTOCOL_VERSION,
+        error: { code: domainErr.code, message: domainErr.message },
+      };
+    }
+  }
+
+  @SubscribeMessage('offer')
+  handleOffer(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    return this.relayPeerEvent(client, 'offer', offerEventSchema, rawPayload, (sender, data) => {
+      const payload: OfferEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: data.roomSlug,
+        targetPeerId: data.targetPeerId,
+        fromPeerId: sender.peerId,
+        sdp: data.sdp,
+      };
+      return payload;
+    });
+  }
+
+  @SubscribeMessage('answer')
+  handleAnswer(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    return this.relayPeerEvent(client, 'answer', answerEventSchema, rawPayload, (sender, data) => {
+      const payload: AnswerEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: data.roomSlug,
+        targetPeerId: data.targetPeerId,
+        fromPeerId: sender.peerId,
+        sdp: data.sdp,
+      };
+      return payload;
+    });
+  }
+
+  @SubscribeMessage('ice-candidate')
+  handleIceCandidate(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    return this.relayPeerEvent(
+      client,
+      'ice-candidate',
+      iceCandidateEventSchema,
+      rawPayload,
+      (sender, data) => {
+        const candidate: IceCandidateEventPayload['candidate'] = {
+          candidate: data.candidate.candidate,
+          ...(data.candidate.sdpMid !== undefined ? { sdpMid: data.candidate.sdpMid } : {}),
+          ...(data.candidate.sdpMLineIndex !== undefined
+            ? { sdpMLineIndex: data.candidate.sdpMLineIndex }
+            : {}),
+          ...(data.candidate.usernameFragment !== undefined
+            ? { usernameFragment: data.candidate.usernameFragment }
+            : {}),
+        };
+        const payload: IceCandidateEventPayload = {
+          v: SIGNALING_PROTOCOL_VERSION,
+          roomSlug: data.roomSlug,
+          targetPeerId: data.targetPeerId,
+          fromPeerId: sender.peerId,
+          candidate,
+        };
+        return payload;
+      },
+    );
+  }
+
+  @SubscribeMessage('chat')
+  handleChat(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'chat')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(chatEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'chat');
+      return { ok: false };
+    }
+
+    try {
+      const sender = this.signalingService.assertJoinedPeer(client.id, parsed.data.roomSlug);
+      const payload: ChatEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: parsed.data.roomSlug,
+        message: parsed.data.message,
+        fromPeerId: sender.peerId,
+        displayName: sender.displayName,
+        sentAt: new Date().toISOString(),
+      };
+      this.server.to(parsed.data.roomSlug).emit('chat', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'chat');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('mute-state')
+  handleMuteState(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'mute-state')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(muteStateEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'mute-state');
+      return { ok: false };
+    }
+
+    try {
+      const peer = this.signalingService.updateMuteState(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.audioMuted,
+        parsed.data.videoMuted,
+      );
+      const payload: MuteStateEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: parsed.data.roomSlug,
+        peerId: peer.peerId,
+        audioMuted: peer.audioMuted,
+        videoMuted: peer.videoMuted,
+      };
+      this.server.to(parsed.data.roomSlug).emit('mute-state', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'mute-state');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('lock')
+  handleLock(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'lock')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(lockEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'lock');
+      return { ok: false };
+    }
+
+    try {
+      const updated = this.signalingService.setRoomLock(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.locked,
+      );
+      const payload: LockEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: updated.roomSlug,
+        locked: updated.locked,
+        byPeerId: updated.byPeerId,
+      };
+      this.server.to(updated.roomSlug).emit('lock', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'lock');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('kick')
+  async handleKick(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'kick')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(kickEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'kick');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.kickPeer(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.targetPeerId,
+      );
+
+      const kickPayload: KickEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        targetPeerId: result.targetPeerId,
+        byPeerId: result.byPeerId,
+        ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+      };
+
+      const targetSocket = this.server.sockets.sockets.get(result.targetSocketId);
+      if (targetSocket) {
+        targetSocket.emit('kick', kickPayload);
+        await targetSocket.leave(result.roomSlug);
+        targetSocket.disconnect(true);
+      }
+
+      const leftPayload: PeerLeftEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        peerId: result.targetPeerId,
+        reason: 'kicked',
+      };
+      this.server.to(result.roomSlug).emit('peer-left', leftPayload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'kick');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('leave')
+  async handleLeave(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'leave')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(leaveEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'leave');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.leaveRoom(client.id, parsed.data.roomSlug);
+      await client.leave(result.roomSlug);
+
+      const leftPayload: PeerLeftEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        peerId: result.peerId,
+        reason: result.reason,
+      };
+      client.to(result.roomSlug).emit('peer-left', leftPayload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'leave');
+      return { ok: false };
+    }
+  }
+
+  private relayPeerEvent<T extends { v: number; roomSlug: string; targetPeerId: string }>(
+    client: AuthenticatedSocket,
+    eventName: SignalingEventName,
+    schema: Parameters<typeof parseVersionedPayload<T>>[0],
+    rawPayload: unknown,
+    buildPayload: (sender: { peerId: string }, data: T) => object,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, eventName)) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(schema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, eventName);
+      return { ok: false };
+    }
+
+    try {
+      const sender = this.signalingService.assertJoinedPeer(client.id, parsed.data.roomSlug);
+      const target = this.signalingService.resolveTargetPeer(
+        parsed.data.roomSlug,
+        sender.peerId,
+        parsed.data.targetPeerId,
+      );
+      const outbound = buildPayload(sender, parsed.data);
+      this.server.to(target.socketId).emit(eventName, outbound);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, eventName);
+      return { ok: false };
+    }
+  }
+
+  private cleanupExpiredSessions(): void {
+    const expired = this.signalingService.sweepExpiredSessions();
+    for (const entry of expired) {
+      const socket = this.server.sockets.sockets.get(entry.socketId);
+      if (socket) {
+        this.emitError(socket, 'UNAUTHORIZED', 'Signaling session expired due to timeout');
+        void socket.leave(entry.roomSlug);
+        socket.disconnect(true);
+      }
+
+      const leftPayload: PeerLeftEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: entry.roomSlug,
+        peerId: entry.peerId,
+        reason: 'timeout',
+      };
+      this.server.to(entry.roomSlug).emit('peer-left', leftPayload);
+    }
+  }
+
+  private consumeRateLimit(client: Socket, event: SignalingEventName): boolean {
+    const max = this.configService.get('SIGNALING_RATE_LIMIT_MAX', { infer: true });
+    const windowMs = this.configService.get('SIGNALING_RATE_LIMIT_WINDOW_MS', { infer: true });
+    if (this.rateLimiter.consume(client.id, max, windowMs)) {
+      return true;
+    }
+
+    this.emitError(
+      client,
+      'RATE_LIMITED',
+      `Signaling rate limit exceeded (${String(max)} events / ${String(windowMs)}ms)`,
+      event,
+    );
+    return false;
+  }
+
+  private emitError(
+    target: Socket,
+    code: SignalingErrorCode,
+    message: string,
+    event?: SignalingEventName,
+  ): void {
+    const payload: SignalingErrorEventPayload = {
+      v: SIGNALING_PROTOCOL_VERSION,
+      code,
+      message,
+      ...(event !== undefined ? { event } : {}),
+    };
+    target.emit('error', payload);
+  }
+
+  private toDomainError(error: unknown): SignalingDomainError {
+    if (error instanceof SignalingDomainError) {
+      return error;
+    }
+    const message = error instanceof Error ? error.message : 'Signaling operation failed';
+    return new SignalingDomainError('INVALID_PAYLOAD', message);
+  }
+}

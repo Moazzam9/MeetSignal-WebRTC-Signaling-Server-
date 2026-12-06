@@ -10,6 +10,7 @@ import { validateEnv, type EnvConfig } from './config/env';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RoomsModule } from './rooms/rooms.module';
+import { SignalingModule } from './signaling/signaling.module';
 
 @Module({
   imports: [
@@ -63,6 +64,7 @@ import { RoomsModule } from './rooms/rooms.module';
     CacheModule,
     AuthModule,
     RoomsModule,
+    SignalingModule,
     HealthModule,
   ],
   providers: [

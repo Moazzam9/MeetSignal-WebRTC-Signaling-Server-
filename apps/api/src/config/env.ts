@@ -50,6 +50,11 @@ export const envSchema = z.object({
   COOKIE_SECURE: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
   THROTTLE_TTL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
   THROTTLE_LIMIT: z.coerce.number().int().min(5).max(1000).default(60),
+  SIGNALING_RECONNECT_GRACE_MS: z.coerce.number().int().min(50).max(60000).default(15000),
+  SIGNALING_SESSION_TTL_MS: z.coerce.number().int().min(200).max(600000).default(60000),
+  SIGNALING_CLEANUP_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(10000),
+  SIGNALING_RATE_LIMIT_MAX: z.coerce.number().int().min(3).max(500).default(30),
+  SIGNALING_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(250).max(60000).default(5000),
 });
 
 export interface EnvConfig {
@@ -68,6 +73,11 @@ export interface EnvConfig {
   COOKIE_SECURE: boolean;
   THROTTLE_TTL_MS: number;
   THROTTLE_LIMIT: number;
+  SIGNALING_RECONNECT_GRACE_MS: number;
+  SIGNALING_SESSION_TTL_MS: number;
+  SIGNALING_CLEANUP_INTERVAL_MS: number;
+  SIGNALING_RATE_LIMIT_MAX: number;
+  SIGNALING_RATE_LIMIT_WINDOW_MS: number;
 }
 
 /**

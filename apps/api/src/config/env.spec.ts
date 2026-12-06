@@ -20,6 +20,11 @@ describe('validateEnv', () => {
     expect(config.COOKIE_SECURE).toBe(false);
     expect(config.THROTTLE_TTL_MS).toBe(60000);
     expect(config.THROTTLE_LIMIT).toBe(60);
+    expect(config.SIGNALING_RECONNECT_GRACE_MS).toBe(15000);
+    expect(config.SIGNALING_SESSION_TTL_MS).toBe(60000);
+    expect(config.SIGNALING_CLEANUP_INTERVAL_MS).toBe(10000);
+    expect(config.SIGNALING_RATE_LIMIT_MAX).toBe(30);
+    expect(config.SIGNALING_RATE_LIMIT_WINDOW_MS).toBe(5000);
   });
 
   it('defaults COOKIE_SECURE to true in production', () => {
