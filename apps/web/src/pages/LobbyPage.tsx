@@ -153,7 +153,7 @@ export function LobbyPage() {
   };
 
   return (
-    <main className="mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6 sm:py-10">
+    <main className="mx-auto max-w-6xl space-y-8 px-4 py-12 sm:px-6 sm:py-16">
       <section className="rounded-xl border border-border bg-card p-6 shadow-md sm:p-8">
         <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
           <div className="space-y-3 lg:col-span-7">
@@ -202,23 +202,18 @@ export function LobbyPage() {
         </section>
       ) : !user ? (
         <section className="rounded-xl border border-border bg-card p-6 text-center shadow-md sm:p-10">
-          <h2 className="text-xl font-bold text-foreground">Sign in to host and manage rooms</h2>
+          <h2 className="text-xl font-bold text-foreground">Ready to host a meeting?</h2>
           <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
             Registered hosts can create rooms, lock rooms, kick participants, and mint signed guest
             invite links. Guests can join directly using an invite URL above.
           </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <div className="mt-6 flex justify-center">
             <Link
               to="/login"
-              className="inline-flex min-h-[44px] items-center rounded-lg border-2 border-primary px-5 py-2.5 text-sm font-semibold text-secondary transition-colors duration-200 hover:bg-primary/10"
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
             >
-              Sign In
-            </Link>
-            <Link
-              to="/register"
-              className="inline-flex min-h-[44px] items-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
-            >
-              Create Account
+              <span>Get Started</span>
+              <ArrowRightIcon size={16} weight="bold" aria-hidden="true" />
             </Link>
           </div>
 

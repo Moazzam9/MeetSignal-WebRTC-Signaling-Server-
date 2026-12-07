@@ -78,14 +78,13 @@ export function AppHeader() {
             type="button"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-lg border border-border bg-muted px-3 text-sm font-medium text-foreground transition-colors duration-200 hover:border-primary/60"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border bg-muted text-foreground transition-colors duration-200 hover:border-primary/60"
           >
             {theme === 'dark' ? (
               <SunIcon size={18} aria-hidden="true" />
             ) : (
               <MoonIcon size={18} aria-hidden="true" />
             )}
-            <span className="hidden lg:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
 
           <div className="hidden items-center gap-2 md:flex">
