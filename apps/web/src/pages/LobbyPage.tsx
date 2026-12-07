@@ -26,6 +26,7 @@ export function LobbyPage() {
 
   const [title, setTitle] = useState('');
   const [passcode, setPasscode] = useState('');
+  const [waitingRoomEnabled, setWaitingRoomEnabled] = useState(false);
   const [createErrors, setCreateErrors] = useState<{ title?: string; passcode?: string }>({});
   const [creating, setCreating] = useState(false);
   const [createBannerError, setCreateBannerError] = useState<string | null>(null);
@@ -75,10 +76,12 @@ export function LobbyPage() {
         createRoom(token, {
           title: title.trim(),
           ...(passcode.trim() ? { passcode: passcode.trim() } : {}),
+          ...(waitingRoomEnabled ? { waitingRoomEnabled: true } : {}),
         }),
       );
       setTitle('');
       setPasscode('');
+      setWaitingRoomEnabled(false);
       setRooms((prev) => [created, ...prev]);
       void navigate(`/rooms/${created.slug}`);
     } catch (err: unknown) {
@@ -272,6 +275,30 @@ export function LobbyPage() {
                 }}
                 error={createErrors.passcode}
               />
+
+              <label
+                htmlFor="create-room-waiting"
+                className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
+              >
+                <input
+                  id="create-room-waiting"
+                  type="checkbox"
+                  checked={waitingRoomEnabled}
+                  onChange={(e) => {
+                    setWaitingRoomEnabled(e.target.checked);
+                  }}
+                  className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-foreground">
+                    Enable waiting room
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Non-host arrivals wait until you admit them. They cannot see peers or signal
+                    until admitted.
+                  </span>
+                </span>
+              </label>
 
               <button
                 type="submit"

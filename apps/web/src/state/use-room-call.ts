@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatHistoryMessage, ClientWebRtcErrorKind, PeerInfo } from '@meetsignal/shared';
+import type {
+  AdmittedEventPayload,
+  ChatHistoryMessage,
+  ClientWebRtcErrorKind,
+  PeerInfo,
+} from '@meetsignal/shared';
 import { fetchIceServers, reportWebRtcTelemetry } from '../lib/rtc-api';
 import {
   captureScreenStream,
@@ -19,7 +24,7 @@ import {
   WebRtcMeshManager,
 } from '../rtc/webrtc-mesh';
 
-export type CallPhase = 'pre-join' | 'joining' | 'in-call' | 'left' | 'kicked';
+export type CallPhase = 'pre-join' | 'joining' | 'waiting' | 'in-call' | 'left' | 'kicked' | 'denied';
 export type SignalingConnectionStatus = 'connected' | 'reconnecting' | 'lost';
 
 export interface RoomCallState {
@@ -34,6 +39,8 @@ export interface RoomCallState {
   chatMessages: DataChannelChatPayload[];
   dataChannelOpenCount: number;
   locked: boolean;
+  waitingRoomEnabled: boolean;
+  waitingPeers: PeerInfo[];
   audioMuted: boolean;
   videoMuted: boolean;
   screenSharing: boolean;
@@ -48,6 +55,7 @@ export interface RoomCallState {
   selectedAudioOutputId?: string;
   callError: string | null;
   kickedReason: string | null;
+  deniedReason: string | null;
 }
 
 export interface JoinCallParams {
@@ -90,6 +98,8 @@ export function useRoomCall(roomSlug: string) {
     chatMessages: [],
     dataChannelOpenCount: 0,
     locked: false,
+    waitingRoomEnabled: false,
+    waitingPeers: [],
     audioMuted: false,
     videoMuted: false,
     screenSharing: false,
@@ -104,6 +114,7 @@ export function useRoomCall(roomSlug: string) {
     selectedAudioOutputId: '',
     callError: null,
     kickedReason: null,
+    deniedReason: null,
   });
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -199,6 +210,20 @@ export function useRoomCall(roomSlug: string) {
       if (!ack.ok || !ack.self) {
         throw new Error(ack.error?.message ?? 'Unable to resume room session');
       }
+      if (ack.admission === 'waiting') {
+        setState((prev) => ({
+          ...prev,
+          phase: 'waiting',
+          connectionStatus: 'connected',
+          reconnectAttempt: 0,
+          selfPeer: ack.self ?? prev.selfPeer,
+          peers: [],
+          waitingPeers: [],
+          waitingRoomEnabled: true,
+          callError: null,
+        }));
+        return;
+      }
 
       const activePeers = ack.peers ?? [];
       const activeIds = new Set(activePeers.map((p) => p.peerId));
@@ -246,6 +271,7 @@ export function useRoomCall(roomSlug: string) {
         reconnectAttempt: 0,
         callError: null,
         kickedReason: null,
+        deniedReason: null,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
         selectedAudioDeviceId: params.audioDeviceId ?? '',
@@ -362,9 +388,39 @@ export function useRoomCall(roomSlug: string) {
       const initialVideoTrack = params.localStream?.getVideoTracks()[0] ?? null;
       mesh.setLocalMedia(params.localStream, initialVideoTrack);
 
+      const enterAdmittedSession = (
+        payload: Pick<AdmittedEventPayload, 'self' | 'peers' | 'locked' | 'chatHistory'> & {
+          waitingPeers?: PeerInfo[];
+          waitingRoomEnabled?: boolean;
+        },
+      ) => {
+        const initialPeers = payload.peers ?? [];
+        mesh.setSessionContext(payload.self.peerId, params.localStream, initialVideoTrack);
+        for (const peer of initialPeers) {
+          mesh.ensurePeer(peer.peerId);
+        }
+        if (params.audioMuted || params.videoMuted) {
+          signaling.sendMuteState(params.roomSlug, params.audioMuted, params.videoMuted);
+        }
+        setState((prev) => ({
+          ...prev,
+          phase: 'in-call',
+          connectionStatus: 'connected',
+          reconnectAttempt: 0,
+          selfPeer: payload.self,
+          peers: initialPeers,
+          chatMessages: mergeChatMessages([], payload.chatHistory ?? []),
+          locked: payload.locked,
+          waitingPeers: payload.waitingPeers ?? [],
+          waitingRoomEnabled: payload.waitingRoomEnabled ?? prev.waitingRoomEnabled,
+          callError: null,
+        }));
+      };
+
       try {
         await signaling.connect(params.auth, {
           onPeerJoined: (payload) => {
+            if (phaseRef.current === 'waiting') return;
             setState((prev) => {
               if (prev.peers.some((p) => p.peerId === payload.peer.peerId)) {
                 return prev;
@@ -387,6 +443,7 @@ export function useRoomCall(roomSlug: string) {
             }));
           },
           onOffer: (payload) => {
+            if (phaseRef.current === 'waiting') return;
             if (!payload.fromPeerId) return;
             void mesh.handleRemoteOffer(payload.fromPeerId, payload.sdp.sdp).catch(() => {
               emitTelemetry('offer_failed', 'negotiation_error');
@@ -397,6 +454,7 @@ export function useRoomCall(roomSlug: string) {
             });
           },
           onAnswer: (payload) => {
+            if (phaseRef.current === 'waiting') return;
             if (!payload.fromPeerId) return;
             void mesh.handleRemoteAnswer(payload.fromPeerId, payload.sdp.sdp).catch(() => {
               emitTelemetry('answer_failed', 'negotiation_error');
@@ -407,12 +465,14 @@ export function useRoomCall(roomSlug: string) {
             });
           },
           onIceCandidate: (payload) => {
+            if (phaseRef.current === 'waiting') return;
             if (!payload.fromPeerId) return;
             void mesh
               .handleRemoteIceCandidate(payload.fromPeerId, payload.candidate)
               .catch(() => undefined);
           },
           onChat: (payload) => {
+            if (phaseRef.current === 'waiting') return;
             if (!payload.fromPeerId || !payload.displayName || !payload.sentAt) return;
             const id = payload.id ?? `${payload.fromPeerId}-${payload.sentAt}-${payload.message}`;
             setState((prev) => ({
@@ -466,6 +526,24 @@ export function useRoomCall(roomSlug: string) {
               kickedReason: 'Meeting ended by the host',
             }));
           },
+          onWaitingUpdated: (payload) => {
+            setState((prev) => ({
+              ...prev,
+              waitingPeers: payload.waitingPeers,
+              waitingRoomEnabled: payload.waitingRoomEnabled,
+            }));
+          },
+          onAdmitted: (payload) => {
+            enterAdmittedSession(payload);
+          },
+          onDenied: (payload) => {
+            cleanupResources();
+            setState((prev) => ({
+              ...prev,
+              phase: 'denied',
+              deniedReason: payload.reason ?? 'The host declined your request to join',
+            }));
+          },
           onError: (payload) => {
             setState((prev) => ({ ...prev, callError: payload.message }));
           },
@@ -509,28 +587,31 @@ export function useRoomCall(roomSlug: string) {
           throw new Error(ack.error?.message ?? 'Failed to join room');
         }
 
-        mesh.setSessionContext(ack.self.peerId, params.localStream, initialVideoTrack);
-
-        const initialPeers = ack.peers ?? [];
-        for (const peer of initialPeers) {
-          mesh.ensurePeer(peer.peerId);
+        if (ack.admission === 'waiting') {
+          setState((prev) => ({
+            ...prev,
+            phase: 'waiting',
+            connectionStatus: 'connected',
+            reconnectAttempt: 0,
+            selfPeer: ack.self ?? null,
+            peers: [],
+            chatMessages: [],
+            locked: ack.locked ?? false,
+            waitingRoomEnabled: true,
+            waitingPeers: [],
+            callError: null,
+          }));
+          return;
         }
 
-        if (params.audioMuted || params.videoMuted) {
-          signaling.sendMuteState(params.roomSlug, params.audioMuted, params.videoMuted);
-        }
-
-        setState((prev) => ({
-          ...prev,
-          phase: 'in-call',
-          connectionStatus: 'connected',
-          reconnectAttempt: 0,
-          selfPeer: ack.self ?? null,
-          peers: initialPeers,
-          chatMessages: mergeChatMessages([], ack.chatHistory ?? []),
+        enterAdmittedSession({
+          self: ack.self,
+          peers: ack.peers ?? [],
           locked: ack.locked ?? false,
-          callError: null,
-        }));
+          chatHistory: ack.chatHistory ?? [],
+          waitingPeers: ack.waitingPeers ?? [],
+          waitingRoomEnabled: ack.waitingRoomEnabled ?? false,
+        });
       } catch (error: unknown) {
         cleanupResources();
         const message = error instanceof Error ? error.message : 'Unable to join room';
@@ -705,6 +786,28 @@ export function useRoomCall(roomSlug: string) {
     await signalingRef.current?.setRoomLock(roomSlug, !state.locked);
   }, [roomSlug, state.locked]);
 
+  const admitPeer = useCallback(
+    async (targetPeerId: string) => {
+      await signalingRef.current?.admitPeer(roomSlug, targetPeerId);
+    },
+    [roomSlug],
+  );
+
+  const denyPeer = useCallback(
+    async (targetPeerId: string) => {
+      await signalingRef.current?.denyPeer(roomSlug, targetPeerId, 'Admission denied');
+    },
+    [roomSlug],
+  );
+
+  const admitAllWaiting = useCallback(async () => {
+    await signalingRef.current?.admitAll(roomSlug);
+  }, [roomSlug]);
+
+  const toggleWaitingRoom = useCallback(async () => {
+    await signalingRef.current?.setWaitingRoom(roomSlug, !state.waitingRoomEnabled);
+  }, [roomSlug, state.waitingRoomEnabled]);
+
   const toggleForceRelay = useCallback(async () => {
     const nextPolicy: IceTransportMode = state.iceTransportPolicy === 'relay' ? 'all' : 'relay';
     if (nextPolicy === 'relay' && !turnConfiguredRef.current) {
@@ -793,5 +896,9 @@ export function useRoomCall(roomSlug: string) {
     sendChatMessage,
     kickPeer,
     toggleLock,
+    admitPeer,
+    denyPeer,
+    admitAllWaiting,
+    toggleWaitingRoom,
   };
 }

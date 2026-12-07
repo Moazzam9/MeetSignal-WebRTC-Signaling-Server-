@@ -59,16 +59,17 @@ model RefreshToken {
 }
 
 model Room {
-  id           String       @id @default(uuid())
-  slug         String       @unique
-  title        String
-  hostId       String
-  status       RoomStatus   @default(OPEN)
-  passcodeHash String?
-  createdAt    DateTime     @default(now())
-  closedAt     DateTime?
-  host         User         @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
-  members      RoomMember[]
+  id                 String       @id @default(uuid())
+  slug               String       @unique
+  title              String
+  hostId             String
+  status             RoomStatus   @default(OPEN)
+  passcodeHash       String?
+  waitingRoomEnabled Boolean      @default(false)
+  createdAt          DateTime     @default(now())
+  closedAt           DateTime?
+  host               User         @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
+  members            RoomMember[]
 
   @@index([hostId])
   @@map("rooms")

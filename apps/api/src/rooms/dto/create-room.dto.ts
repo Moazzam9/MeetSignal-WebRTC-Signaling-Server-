@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class CreateRoomDto {
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
@@ -13,4 +13,8 @@ export class CreateRoomDto {
   @MinLength(4)
   @MaxLength(64)
   passcode?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  waitingRoomEnabled?: boolean;
 }

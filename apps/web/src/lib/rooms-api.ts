@@ -8,7 +8,7 @@ import { apiRequest } from './api-client';
 
 export function createRoom(
   accessToken: string,
-  input: { title: string; passcode?: string },
+  input: { title: string; passcode?: string; waitingRoomEnabled?: boolean },
 ): Promise<RoomSummary> {
   return apiRequest<RoomSummary>('/rooms', {
     method: 'POST',

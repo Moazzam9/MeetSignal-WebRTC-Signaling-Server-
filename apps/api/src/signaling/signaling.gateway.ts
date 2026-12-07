@@ -12,9 +12,11 @@ import {
 } from '@nestjs/websockets';
 import {
   SIGNALING_PROTOCOL_VERSION,
+  type AdmittedEventPayload,
   type AnswerEventPayload,
   type ChatEventPayload,
   type ChatHistoryAckPayload,
+  type DeniedEventPayload,
   type IceCandidateEventPayload,
   type JoinAckPayload,
   type KickEventPayload,
@@ -27,15 +29,19 @@ import {
   type SignalingErrorCode,
   type SignalingErrorEventPayload,
   type SignalingEventName,
+  type WaitingUpdatedEventPayload,
 } from '@meetsignal/shared';
 import type { DefaultEventsMap, Server, Socket } from 'socket.io';
 import { runWithCorrelationId, sanitizeCorrelationId } from '../common/correlation';
 import type { EnvConfig } from '../config/env';
 import { MetricsService, type SignalingOutcome } from '../metrics/metrics.service';
 import {
+  admitAllEventSchema,
+  admitEventSchema,
   answerEventSchema,
   chatEventSchema,
   chatHistoryEventSchema,
+  denyEventSchema,
   iceCandidateEventSchema,
   joinEventSchema,
   kickEventSchema,
@@ -44,8 +50,10 @@ import {
   muteStateEventSchema,
   offerEventSchema,
   parseVersionedPayload,
+  setWaitingRoomEventSchema,
 } from './signaling.schemas';
 import {
+  type AdmitPeerResult,
   type HandshakeIdentity,
   SignalingDomainError,
   SignalingService,
@@ -155,7 +163,10 @@ export class SignalingGateway
     this.metricsService.decConnectedSockets();
     this.rateLimiter.clear(client.id);
     this.chatRateLimiter.clear(client.id);
-    this.signalingService.handleDisconnect(client.id);
+    const disconnect = this.signalingService.handleDisconnect(client.id);
+    if (disconnect?.waitingLeft) {
+      this.emitWaitingUpdated(disconnect.roomSlug);
+    }
     this.syncRoomMetrics();
   }
 
@@ -220,6 +231,27 @@ export class SignalingGateway
           }
         }
 
+        if (result.admission === 'waiting') {
+          this.emitWaitingUpdated(result.roomSlug);
+          this.syncRoomMetrics();
+          return {
+            outcome: 'ok',
+            result: {
+              ok: true,
+              v: SIGNALING_PROTOCOL_VERSION,
+              roomSlug: result.roomSlug,
+              self: result.self,
+              peers: [],
+              locked: result.locked,
+              resumed: false,
+              admission: 'waiting',
+              waitingRoomEnabled: true,
+              waitingPeers: [],
+              chatHistory: [],
+            },
+          };
+        }
+
         await client.join(result.roomSlug);
 
         if (!result.reconnected && !result.supersededSocketId) {
@@ -243,6 +275,9 @@ export class SignalingGateway
             peers: result.peers,
             locked: result.locked,
             resumed: result.reconnected,
+            admission: 'admitted',
+            waitingRoomEnabled: result.waitingRoomEnabled,
+            waitingPeers: result.waitingPeers,
             chatHistory: result.chatHistory,
           },
         };
@@ -564,18 +599,160 @@ export class SignalingGateway
       const result = this.signalingService.leaveRoom(client.id, parsed.data.roomSlug);
       await client.leave(result.roomSlug);
 
-      const leftPayload: PeerLeftEventPayload = {
-        v: SIGNALING_PROTOCOL_VERSION,
-        roomSlug: result.roomSlug,
-        peerId: result.peerId,
-        reason: result.reason,
-      };
-      client.to(result.roomSlug).emit('peer-left', leftPayload);
+      if (result.wasWaiting) {
+        this.emitWaitingUpdated(result.roomSlug);
+      } else {
+        const leftPayload: PeerLeftEventPayload = {
+          v: SIGNALING_PROTOCOL_VERSION,
+          roomSlug: result.roomSlug,
+          peerId: result.peerId,
+          reason: result.reason,
+        };
+        client.to(result.roomSlug).emit('peer-left', leftPayload);
+      }
       this.syncRoomMetrics();
       return { ok: true };
     } catch (error: unknown) {
       const domainErr = this.toDomainError(error);
       this.emitError(client, domainErr.code, domainErr.message, 'leave');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('admit')
+  async handleAdmit(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'admit')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(admitEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'admit');
+      return { ok: false };
+    }
+
+    try {
+      const result = await this.signalingService.admitPeer(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.targetPeerId,
+      );
+      await this.promoteAdmittedSocket(result);
+      this.emitWaitingUpdated(result.roomSlug);
+      this.syncRoomMetrics();
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'admit');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('deny')
+  async handleDeny(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'deny')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(denyEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'deny');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.denyPeer(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.targetPeerId,
+      );
+      const targetSocket = this.server.sockets.sockets.get(result.targetSocketId);
+      if (targetSocket) {
+        const denied: DeniedEventPayload = {
+          v: SIGNALING_PROTOCOL_VERSION,
+          roomSlug: result.roomSlug,
+          ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+        };
+        targetSocket.emit('denied', denied);
+        await targetSocket.leave(result.roomSlug);
+        targetSocket.disconnect(true);
+      }
+      this.emitWaitingUpdated(result.roomSlug);
+      this.syncRoomMetrics();
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'deny');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('admit-all')
+  async handleAdmitAll(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'admit-all')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(admitAllEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'admit-all');
+      return { ok: false };
+    }
+
+    try {
+      const result = await this.signalingService.admitAll(client.id, parsed.data.roomSlug);
+      for (const admitted of result.admitted) {
+        await this.promoteAdmittedSocket(admitted);
+      }
+      this.emitWaitingUpdated(result.roomSlug);
+      this.syncRoomMetrics();
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'admit-all');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('set-waiting-room')
+  async handleSetWaitingRoom(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'set-waiting-room')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(setWaitingRoomEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'set-waiting-room');
+      return { ok: false };
+    }
+
+    try {
+      const result = await this.signalingService.setWaitingRoomEnabled(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.enabled,
+      );
+      for (const admitted of result.admitted) {
+        await this.promoteAdmittedSocket(admitted);
+      }
+      this.emitWaitingUpdated(result.roomSlug);
+      this.syncRoomMetrics();
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'set-waiting-room');
       return { ok: false };
     }
   }
@@ -664,6 +841,41 @@ export class SignalingGateway
   private syncRoomMetrics(): void {
     this.metricsService.setActiveRooms(this.signalingService.getActiveRoomCount());
     this.metricsService.setActivePeers(this.signalingService.getActivePeerCount());
+  }
+
+  private async promoteAdmittedSocket(result: AdmitPeerResult): Promise<void> {
+    const targetSocket = this.server.sockets.sockets.get(result.admittedSocketId);
+    if (targetSocket) {
+      await targetSocket.join(result.roomSlug);
+      const admitted: AdmittedEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        self: result.admitted.self,
+        peers: result.admitted.peers,
+        locked: result.admitted.locked,
+        chatHistory: result.admitted.chatHistory,
+      };
+      targetSocket.emit('admitted', admitted);
+    }
+
+    const joinedEvent: PeerJoinedEventPayload = {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug: result.roomSlug,
+      peer: result.admitted.self,
+    };
+    this.server.to(result.roomSlug).except(result.admittedSocketId).emit('peer-joined', joinedEvent);
+  }
+
+  private emitWaitingUpdated(roomSlug: string): void {
+    const payload: WaitingUpdatedEventPayload = {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      waitingPeers: this.signalingService.listWaitingPeers(roomSlug),
+      waitingRoomEnabled: this.signalingService.isWaitingRoomEnabled(roomSlug),
+    };
+    for (const socketId of this.signalingService.listStaffSocketIds(roomSlug)) {
+      this.server.to(socketId).emit('waiting-updated', payload);
+    }
   }
 
   private async measureAsyncEvent<R>(

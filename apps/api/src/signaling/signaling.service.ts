@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
+  type AdmissionStatus,
   type ChatHistoryMessage,
   MAX_ROOM_PARTICIPANTS,
   ROOM_CHAT_HISTORY_LIMIT,
@@ -44,14 +45,27 @@ export class SignalingDomainError extends Error {
   }
 }
 
+interface WaitingPeer {
+  peerId: string;
+  socketId: string;
+  participantKey: string;
+  displayName: string;
+  guest: boolean;
+  identity: HandshakeIdentity;
+  joinedAtMs: number;
+}
+
 interface RoomRuntime {
   roomId: string;
   slug: string;
   hostId: string;
   locked: boolean;
+  waitingRoomEnabled: boolean;
   kickedKeys: Set<string>;
   peersByPeerId: Map<string, PeerSessionMachine>;
   peerIdByParticipantKey: Map<string, string>;
+  waitingByPeerId: Map<string, WaitingPeer>;
+  waitingByParticipantKey: Map<string, string>;
   chatHistory: ChatHistoryMessage[];
 }
 
@@ -61,8 +75,31 @@ export interface JoinRoomResult {
   peers: PeerInfo[];
   locked: boolean;
   reconnected: boolean;
+  admission: AdmissionStatus;
+  waitingRoomEnabled: boolean;
+  waitingPeers: PeerInfo[];
   chatHistory: ChatHistoryMessage[];
   supersededSocketId?: string;
+}
+
+export interface AdmitPeerResult {
+  roomSlug: string;
+  admitted: JoinRoomResult;
+  admittedSocketId: string;
+  waitingPeers: PeerInfo[];
+}
+
+export interface DenyPeerResult {
+  roomSlug: string;
+  targetPeerId: string;
+  targetSocketId: string;
+  waitingPeers: PeerInfo[];
+}
+
+export interface AdmitAllResult {
+  roomSlug: string;
+  admitted: AdmitPeerResult[];
+  waitingPeers: PeerInfo[];
 }
 
 export interface LeaveRoomResult {
@@ -70,6 +107,7 @@ export interface LeaveRoomResult {
   peerId: string;
   reason: PeerLeaveReason;
   roomCleanedUp: boolean;
+  wasWaiting: boolean;
 }
 
 export interface KickPeerResult {
@@ -189,6 +227,7 @@ export class SignalingService implements OnModuleInit {
         hostId: true,
         status: true,
         passcodeHash: true,
+        waitingRoomEnabled: true,
       },
     });
 
@@ -215,6 +254,7 @@ export class SignalingService implements OnModuleInit {
     }
 
     const room = this.getOrCreateRoomRuntime(dbRoom);
+    room.waitingRoomEnabled = dbRoom.waitingRoomEnabled;
     const participantKey = this.computeParticipantKey(identity);
 
     if (room.kickedKeys.has(participantKey)) {
@@ -239,21 +279,57 @@ export class SignalingService implements OnModuleInit {
         await this.persistRoomMembership(dbRoom.id, identity.userId, role);
       }
 
-      return {
-        roomSlug: room.slug,
-        self: existingPeer.toPeerInfo(),
-        peers: this.listOtherPeers(room, existingPeer.peerId),
-        locked: room.locked,
+      return this.toJoinResult(room, existingPeer, {
         reconnected: wasReconnecting,
-        chatHistory: [...room.chatHistory],
         ...(previousSocketId !== socketId && !wasReconnecting
           ? { supersededSocketId: previousSocketId }
           : {}),
+      });
+    }
+
+    const existingWaitingId = room.waitingByParticipantKey.get(participantKey);
+    const existingWaiting = existingWaitingId
+      ? room.waitingByPeerId.get(existingWaitingId)
+      : undefined;
+    if (existingWaiting) {
+      const previousSocketId = existingWaiting.socketId;
+      existingWaiting.socketId = socketId;
+      if (previousSocketId !== socketId) {
+        this.socketToPeer.delete(previousSocketId);
+      }
+      this.socketToPeer.set(socketId, { roomSlug: room.slug, peerId: existingWaiting.peerId });
+      return {
+        roomSlug: room.slug,
+        self: this.waitingToPeerInfo(existingWaiting),
+        peers: [],
+        locked: room.locked,
+        reconnected: false,
+        admission: 'waiting',
+        waitingRoomEnabled: room.waitingRoomEnabled,
+        waitingPeers: [],
+        chatHistory: [],
+        ...(previousSocketId !== socketId ? { supersededSocketId: previousSocketId } : {}),
       };
     }
 
     if (room.locked && role !== 'HOST') {
       throw new SignalingDomainError('ROOM_LOCKED', 'Room is currently locked by the host');
+    }
+
+    const mustWait = room.waitingRoomEnabled && role !== 'HOST';
+    if (mustWait) {
+      const waiting = this.addWaitingPeer(room, socketId, identity, participantKey);
+      return {
+        roomSlug: room.slug,
+        self: this.waitingToPeerInfo(waiting),
+        peers: [],
+        locked: room.locked,
+        reconnected: false,
+        admission: 'waiting',
+        waitingRoomEnabled: true,
+        waitingPeers: [],
+        chatHistory: [],
+      };
     }
 
     if (room.peersByPeerId.size >= MAX_ROOM_PARTICIPANTS) {
@@ -263,34 +339,12 @@ export class SignalingService implements OnModuleInit {
       );
     }
 
-    const peerId = `peer_${randomUUID().slice(0, 12)}`;
-    const session = new PeerSessionMachine({
-      peerId,
-      participantKey,
-      roomSlug: room.slug,
-      socketId,
-      displayName: identity.kind === 'user' ? identity.displayName : identity.guestName,
-      role,
-      guest: identity.kind === 'guest',
-    });
-    session.markConnected(socketId);
-
-    room.peersByPeerId.set(peerId, session);
-    room.peerIdByParticipantKey.set(participantKey, peerId);
-    this.socketToPeer.set(socketId, { roomSlug: room.slug, peerId });
-
+    const session = this.admitIdentityToRoom(room, socketId, identity, participantKey, role);
     if (identity.kind === 'user') {
       await this.persistRoomMembership(dbRoom.id, identity.userId, role);
     }
 
-    return {
-      roomSlug: room.slug,
-      self: session.toPeerInfo(),
-      peers: this.listOtherPeers(room, peerId),
-      locked: room.locked,
-      reconnected: false,
-      chatHistory: [...room.chatHistory],
-    };
+    return this.toJoinResult(room, session, { reconnected: false });
   }
 
   recordChatMessage(
@@ -433,12 +487,26 @@ export class SignalingService implements OnModuleInit {
   }
 
   leaveRoom(socketId: string, roomSlug: string): LeaveRoomResult {
-    const peer = this.assertJoinedPeer(socketId, roomSlug);
     const room = this.rooms.get(roomSlug);
-    if (!room) {
-      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    const binding = this.socketToPeer.get(socketId);
+    if (!room || !binding || binding.roomSlug !== roomSlug) {
+      throw new SignalingDomainError('NOT_IN_ROOM', 'You must join this room before signaling');
     }
 
+    const waiting = room.waitingByPeerId.get(binding.peerId);
+    if (waiting && waiting.socketId === socketId) {
+      this.removeWaitingPeer(room, waiting);
+      const roomCleanedUp = this.cleanupRoomIfEmpty(room);
+      return {
+        roomSlug: room.slug,
+        peerId: waiting.peerId,
+        reason: 'left',
+        roomCleanedUp,
+        wasWaiting: true,
+      };
+    }
+
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
     peer.markClosed();
     this.removePeerFromRoom(room, peer);
     const roomCleanedUp = this.cleanupRoomIfEmpty(room);
@@ -448,6 +516,7 @@ export class SignalingService implements OnModuleInit {
       peerId: peer.peerId,
       reason: 'left',
       roomCleanedUp,
+      wasWaiting: false,
     };
   }
 
@@ -458,6 +527,10 @@ export class SignalingService implements OnModuleInit {
     }
 
     const socketIds: string[] = [];
+    for (const waiting of [...room.waitingByPeerId.values()]) {
+      socketIds.push(waiting.socketId);
+      this.removeWaitingPeer(room, waiting);
+    }
     for (const peer of [...room.peersByPeerId.values()]) {
       socketIds.push(peer.socketId);
       peer.markClosed();
@@ -469,7 +542,9 @@ export class SignalingService implements OnModuleInit {
     return { socketIds };
   }
 
-  handleDisconnect(socketId: string): { roomSlug: string; peerId: string } | null {
+  handleDisconnect(
+    socketId: string,
+  ): { roomSlug: string; peerId: string; waitingLeft?: boolean } | null {
     const binding = this.socketToPeer.get(socketId);
     if (!binding) {
       return null;
@@ -477,8 +552,19 @@ export class SignalingService implements OnModuleInit {
 
     this.socketToPeer.delete(socketId);
     const room = this.rooms.get(binding.roomSlug);
-    const peer = room?.peersByPeerId.get(binding.peerId);
-    if (!room || !peer || peer.socketId !== socketId || peer.state !== 'connected') {
+    if (!room) {
+      return null;
+    }
+
+    const waiting = room.waitingByPeerId.get(binding.peerId);
+    if (waiting && waiting.socketId === socketId) {
+      this.removeWaitingPeer(room, waiting);
+      this.cleanupRoomIfEmpty(room);
+      return { roomSlug: room.slug, peerId: waiting.peerId, waitingLeft: true };
+    }
+
+    const peer = room.peersByPeerId.get(binding.peerId);
+    if (!peer || peer.socketId !== socketId || peer.state !== 'connected') {
       return null;
     }
 
@@ -563,10 +649,148 @@ export class SignalingService implements OnModuleInit {
     return this.rooms.get(roomSlug)?.peersByPeerId.size ?? 0;
   }
 
+  listStaffSocketIds(roomSlug: string): string[] {
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      return [];
+    }
+    const ids: string[] = [];
+    for (const peer of room.peersByPeerId.values()) {
+      if (peer.state === 'connected' && this.isStaffRole(peer.role)) {
+        ids.push(peer.socketId);
+      }
+    }
+    return ids;
+  }
+
+  listWaitingPeers(roomSlug: string): PeerInfo[] {
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      return [];
+    }
+    return this.waitingPeerInfos(room);
+  }
+
+  isWaitingRoomEnabled(roomSlug: string): boolean {
+    return this.rooms.get(roomSlug)?.waitingRoomEnabled === true;
+  }
+
+  async setWaitingRoomEnabled(
+    socketId: string,
+    roomSlug: string,
+    enabled: boolean,
+  ): Promise<{ roomSlug: string; enabled: boolean; admitted: AdmitPeerResult[] }> {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    if (peer.role !== 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'Only the host can change waiting room settings');
+    }
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+
+    room.waitingRoomEnabled = enabled;
+    await this.prisma.room.update({
+      where: { id: room.roomId },
+      data: { waitingRoomEnabled: enabled },
+    });
+
+    const admitted: AdmitPeerResult[] = [];
+    if (!enabled) {
+      for (const waiting of [...room.waitingByPeerId.values()]) {
+        if (room.peersByPeerId.size >= MAX_ROOM_PARTICIPANTS) {
+          break;
+        }
+        const admittedSocketId = waiting.socketId;
+        const joinResult = await this.promoteWaitingPeer(room, waiting);
+        admitted.push({
+          roomSlug: room.slug,
+          admitted: joinResult,
+          admittedSocketId,
+          waitingPeers: [],
+        });
+      }
+    }
+
+    return { roomSlug: room.slug, enabled, admitted };
+  }
+
+  async admitPeer(socketId: string, roomSlug: string, targetPeerId: string): Promise<AdmitPeerResult> {
+    this.assertStaffPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    const waiting = room?.waitingByPeerId.get(targetPeerId);
+    if (!room || !waiting) {
+      throw new SignalingDomainError('INVALID_TARGET', 'Waiting participant not found');
+    }
+    if (room.peersByPeerId.size >= MAX_ROOM_PARTICIPANTS) {
+      throw new SignalingDomainError(
+        'ROOM_FULL',
+        `Room participant limit (${String(MAX_ROOM_PARTICIPANTS)}) reached`,
+      );
+    }
+
+    const admittedSocketId = waiting.socketId;
+    const admitted = await this.promoteWaitingPeer(room, waiting);
+    return {
+      roomSlug: room.slug,
+      admitted,
+      admittedSocketId,
+      waitingPeers: this.waitingPeerInfos(room),
+    };
+  }
+
+  denyPeer(socketId: string, roomSlug: string, targetPeerId: string): DenyPeerResult {
+    this.assertStaffPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    const waiting = room?.waitingByPeerId.get(targetPeerId);
+    if (!room || !waiting) {
+      throw new SignalingDomainError('INVALID_TARGET', 'Waiting participant not found');
+    }
+
+    this.removeWaitingPeer(room, waiting);
+    this.cleanupRoomIfEmpty(room);
+    return {
+      roomSlug: room.slug,
+      targetPeerId: waiting.peerId,
+      targetSocketId: waiting.socketId,
+      waitingPeers: this.waitingPeerInfos(room),
+    };
+  }
+
+  async admitAll(socketId: string, roomSlug: string): Promise<AdmitAllResult> {
+    this.assertStaffPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+
+    const admitted: AdmitPeerResult[] = [];
+    for (const waiting of [...room.waitingByPeerId.values()]) {
+      if (room.peersByPeerId.size >= MAX_ROOM_PARTICIPANTS) {
+        break;
+      }
+      const admittedSocketId = waiting.socketId;
+      const joinResult = await this.promoteWaitingPeer(room, waiting);
+      admitted.push({
+        roomSlug: room.slug,
+        admitted: joinResult,
+        admittedSocketId,
+        waitingPeers: [],
+      });
+    }
+
+    return {
+      roomSlug: room.slug,
+      admitted,
+      waitingPeers: this.waitingPeerInfos(room),
+    };
+  }
+
   private getOrCreateRoomRuntime(dbRoom: {
     id: string;
     slug: string;
     hostId: string;
+    waitingRoomEnabled?: boolean;
   }): RoomRuntime {
     const existing = this.rooms.get(dbRoom.slug);
     if (existing) {
@@ -578,9 +802,12 @@ export class SignalingService implements OnModuleInit {
       slug: dbRoom.slug,
       hostId: dbRoom.hostId,
       locked: false,
+      waitingRoomEnabled: dbRoom.waitingRoomEnabled === true,
       kickedKeys: new Set(),
       peersByPeerId: new Map(),
       peerIdByParticipantKey: new Map(),
+      waitingByPeerId: new Map(),
+      waitingByParticipantKey: new Map(),
       chatHistory: [],
     };
     this.rooms.set(dbRoom.slug, created);
@@ -599,12 +826,139 @@ export class SignalingService implements OnModuleInit {
   }
 
   private cleanupRoomIfEmpty(room: RoomRuntime): boolean {
-    if (room.peersByPeerId.size > 0) {
+    if (room.peersByPeerId.size > 0 || room.waitingByPeerId.size > 0) {
       return false;
     }
     this.rooms.delete(room.slug);
     this.logger.log({ roomSlug: room.slug }, 'Cleaned up empty signaling room');
     return true;
+  }
+
+  private isStaffRole(role: RoomRole): boolean {
+    return role === 'HOST';
+  }
+
+  private assertStaffPeer(socketId: string, roomSlug: string): PeerSessionMachine {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    if (!this.isStaffRole(peer.role)) {
+      throw new SignalingDomainError(
+        'FORBIDDEN',
+        'Only the host or a moderator can perform this action',
+      );
+    }
+    return peer;
+  }
+
+  private addWaitingPeer(
+    room: RoomRuntime,
+    socketId: string,
+    identity: HandshakeIdentity,
+    participantKey: string,
+  ): WaitingPeer {
+    const waiting: WaitingPeer = {
+      peerId: `wait_${randomUUID().slice(0, 12)}`,
+      socketId,
+      participantKey,
+      displayName: identity.kind === 'user' ? identity.displayName : identity.guestName,
+      guest: identity.kind === 'guest',
+      identity,
+      joinedAtMs: Date.now(),
+    };
+    room.waitingByPeerId.set(waiting.peerId, waiting);
+    room.waitingByParticipantKey.set(participantKey, waiting.peerId);
+    this.socketToPeer.set(socketId, { roomSlug: room.slug, peerId: waiting.peerId });
+    return waiting;
+  }
+
+  private removeWaitingPeer(room: RoomRuntime, waiting: WaitingPeer): void {
+    room.waitingByPeerId.delete(waiting.peerId);
+    if (room.waitingByParticipantKey.get(waiting.participantKey) === waiting.peerId) {
+      room.waitingByParticipantKey.delete(waiting.participantKey);
+    }
+    const mapped = this.socketToPeer.get(waiting.socketId);
+    if (mapped && mapped.peerId === waiting.peerId) {
+      this.socketToPeer.delete(waiting.socketId);
+    }
+  }
+
+  private waitingToPeerInfo(waiting: WaitingPeer): PeerInfo {
+    return {
+      peerId: waiting.peerId,
+      displayName: waiting.displayName,
+      role: 'PARTICIPANT',
+      guest: waiting.guest,
+      audioMuted: false,
+      videoMuted: false,
+      state: 'waiting',
+    };
+  }
+
+  private waitingPeerInfos(room: RoomRuntime): PeerInfo[] {
+    return [...room.waitingByPeerId.values()]
+      .sort((a, b) => a.joinedAtMs - b.joinedAtMs)
+      .map((waiting) => this.waitingToPeerInfo(waiting));
+  }
+
+  private admitIdentityToRoom(
+    room: RoomRuntime,
+    socketId: string,
+    identity: HandshakeIdentity,
+    participantKey: string,
+    role: RoomRole,
+  ): PeerSessionMachine {
+    const peerId = `peer_${randomUUID().slice(0, 12)}`;
+    const session = new PeerSessionMachine({
+      peerId,
+      participantKey,
+      roomSlug: room.slug,
+      socketId,
+      displayName: identity.kind === 'user' ? identity.displayName : identity.guestName,
+      role,
+      guest: identity.kind === 'guest',
+    });
+    session.markConnected(socketId);
+    room.peersByPeerId.set(peerId, session);
+    room.peerIdByParticipantKey.set(participantKey, peerId);
+    this.socketToPeer.set(socketId, { roomSlug: room.slug, peerId });
+    return session;
+  }
+
+  private async promoteWaitingPeer(
+    room: RoomRuntime,
+    waiting: WaitingPeer,
+  ): Promise<JoinRoomResult> {
+    const role: RoomRole =
+      waiting.identity.kind === 'user' && waiting.identity.userId === room.hostId
+        ? 'HOST'
+        : 'PARTICIPANT';
+    const socketId = waiting.socketId;
+    const identity = waiting.identity;
+    const participantKey = waiting.participantKey;
+    this.removeWaitingPeer(room, waiting);
+    const session = this.admitIdentityToRoom(room, socketId, identity, participantKey, role);
+    if (identity.kind === 'user') {
+      await this.persistRoomMembership(room.roomId, identity.userId, role);
+    }
+    return this.toJoinResult(room, session, { reconnected: false });
+  }
+
+  private toJoinResult(
+    room: RoomRuntime,
+    peer: PeerSessionMachine,
+    extras: { reconnected: boolean; supersededSocketId?: string },
+  ): JoinRoomResult {
+    return {
+      roomSlug: room.slug,
+      self: peer.toPeerInfo(),
+      peers: this.listOtherPeers(room, peer.peerId),
+      locked: room.locked,
+      reconnected: extras.reconnected,
+      admission: 'admitted',
+      waitingRoomEnabled: room.waitingRoomEnabled,
+      waitingPeers: this.isStaffRole(peer.role) ? this.waitingPeerInfos(room) : [],
+      chatHistory: [...room.chatHistory],
+      ...(extras.supersededSocketId ? { supersededSocketId: extras.supersededSocketId } : {}),
+    };
   }
 
   private listOtherPeers(room: RoomRuntime, excludePeerId: string): PeerInfo[] {

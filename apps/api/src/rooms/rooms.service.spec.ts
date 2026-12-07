@@ -25,6 +25,7 @@ interface MockRoom {
   hostId: string;
   status: 'OPEN' | 'CLOSED';
   passcodeHash: string | null;
+  waitingRoomEnabled: boolean;
   createdAt: Date;
   closedAt: Date | null;
   host: { displayName: string };
@@ -65,6 +66,7 @@ describe('RoomsService', () => {
               title: string;
               hostId: string;
               passcodeHash: string | null;
+              waitingRoomEnabled?: boolean;
               members: { create: { userId: string; role: 'HOST' | 'PARTICIPANT' } };
             };
           }) => {
@@ -75,6 +77,7 @@ describe('RoomsService', () => {
               hostId: data.hostId,
               status: 'OPEN',
               passcodeHash: data.passcodeHash,
+              waitingRoomEnabled: data.waitingRoomEnabled === true,
               createdAt: new Date(),
               closedAt: null,
               host: { displayName: host.displayName },
@@ -106,12 +109,11 @@ describe('RoomsService', () => {
             data,
           }: {
             where: { id: string };
-            data: { status: 'OPEN' | 'CLOSED'; closedAt: Date };
+            data: Partial<MockRoom>;
           }) => {
             const room = rooms.find((r) => r.id === where.id);
             if (!room) return Promise.resolve(null);
-            room.status = data.status;
-            room.closedAt = data.closedAt;
+            Object.assign(room, data);
             return Promise.resolve(room);
           },
         ),
@@ -168,6 +170,13 @@ describe('RoomsService', () => {
     );
     expect(room.requiresPasscode).toBe(true);
     expect(room.role).toBe('HOST');
+    expect(room.waitingRoomEnabled).toBe(false);
+
+    const waitingRoom = await service.createRoom(
+      host,
+      makeDto(CreateRoomDto, { title: 'Gated Sync', waitingRoomEnabled: true }),
+    );
+    expect(waitingRoom.waitingRoomEnabled).toBe(true);
 
     await expect(service.getJoinInfo(room.slug, undefined, undefined)).rejects.toThrow(
       UnauthorizedException,

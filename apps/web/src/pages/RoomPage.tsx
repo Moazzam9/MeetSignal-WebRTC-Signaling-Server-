@@ -4,6 +4,7 @@ import { ArrowLeftIcon, WarningCircleIcon } from '@phosphor-icons/react';
 import type { RoomJoinInfo } from '@meetsignal/shared';
 import { CallRoomView } from '../components/CallRoomView';
 import { DeviceCheckPanel } from '../components/DeviceCheckPanel';
+import { WaitingLobbyView } from '../components/WaitingLobbyView';
 import { ApiClientError } from '../lib/api-client';
 import { closeRoom, createRoomInvite, getRoomJoinInfo } from '../lib/rooms-api';
 import { stopMediaStream } from '../rtc/media-devices';
@@ -37,6 +38,10 @@ export function RoomPage() {
     sendChatMessage,
     kickPeer,
     toggleLock,
+    admitPeer,
+    denyPeer,
+    admitAllWaiting,
+    toggleWaitingRoom,
   } = useRoomCall(slug);
 
   const loadJoinInfo = useCallback(async () => {
@@ -287,11 +292,58 @@ export function RoomPage() {
         }}
         onKickPeer={kickPeer}
         onToggleLock={toggleLock}
+        onAdmitPeer={admitPeer}
+        onDenyPeer={denyPeer}
+        onAdmitAllWaiting={admitAllWaiting}
+        onToggleWaitingRoom={toggleWaitingRoom}
         onRetryReconnect={retryReconnect}
         {...(user && joinInfo.callerRole === 'HOST'
           ? { onCopyInvite: handleCopyInvite, onCloseRoom: handleCloseRoom }
           : {})}
       />
+    );
+  }
+
+  if (callState.phase === 'waiting') {
+    return (
+      <WaitingLobbyView
+        roomTitle={joinInfo.title}
+        onLeave={async () => {
+          await leaveCall();
+          stopMediaStream(localStream);
+          setLocalStream(null);
+        }}
+      />
+    );
+  }
+
+  if (callState.phase === 'denied') {
+    stopMediaStream(localStream);
+    return (
+      <main className="mx-auto max-w-lg px-4 py-12">
+        <div
+          role="alert"
+          className="rounded-xl border border-destructive/50 bg-card p-6 text-center shadow-md"
+        >
+          <WarningCircleIcon
+            size={36}
+            weight="fill"
+            className="mx-auto text-destructive"
+            aria-hidden="true"
+          />
+          <h1 className="mt-3 text-xl font-bold text-foreground">Admission declined</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {callState.deniedReason ?? 'The host declined your request to join this meeting.'}
+          </p>
+          <Link
+            to="/"
+            className="mt-6 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent"
+          >
+            <ArrowLeftIcon size={16} aria-hidden="true" />
+            <span>Return to lobby</span>
+          </Link>
+        </div>
+      </main>
     );
   }
 

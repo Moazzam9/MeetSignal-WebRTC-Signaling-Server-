@@ -1,10 +1,12 @@
 import { io, type Socket } from 'socket.io-client';
 import {
   SIGNALING_PROTOCOL_VERSION,
+  type AdmittedEventPayload,
   type AnswerEventPayload,
   type ChatEventPayload,
   type ChatHistoryAckPayload,
   type ChatHistoryMessage,
+  type DeniedEventPayload,
   type IceCandidateEventPayload,
   type IceCandidateInitPayload,
   type JoinAckPayload,
@@ -16,6 +18,7 @@ import {
   type PeerLeftEventPayload,
   type RoomClosedEventPayload,
   type SignalingErrorEventPayload,
+  type WaitingUpdatedEventPayload,
 } from '@meetsignal/shared';
 import { webEnv } from '../config/env';
 
@@ -34,6 +37,9 @@ export interface SignalingHandlers {
   onLock?: (payload: LockEventPayload) => void;
   onKick?: (payload: KickEventPayload) => void;
   onRoomClosed?: (payload: RoomClosedEventPayload) => void;
+  onWaitingUpdated?: (payload: WaitingUpdatedEventPayload) => void;
+  onAdmitted?: (payload: AdmittedEventPayload) => void;
+  onDenied?: (payload: DeniedEventPayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
   onReconnecting?: (attempt: number) => void;
@@ -152,6 +158,16 @@ export class SignalingClient {
       socket.on('room-closed', (payload: RoomClosedEventPayload) => {
         this.intentionalDisconnect = true;
         handlers.onRoomClosed?.(payload);
+      });
+      socket.on('waiting-updated', (payload: WaitingUpdatedEventPayload) => {
+        handlers.onWaitingUpdated?.(payload);
+      });
+      socket.on('admitted', (payload: AdmittedEventPayload) => {
+        handlers.onAdmitted?.(payload);
+      });
+      socket.on('denied', (payload: DeniedEventPayload) => {
+        this.intentionalDisconnect = true;
+        handlers.onDenied?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
         if (payload.code === 'DUPLICATE_SESSION') {
@@ -292,6 +308,42 @@ export class SignalingClient {
       roomSlug,
       targetPeerId,
       ...(reason ? { reason } : {}),
+    });
+  }
+
+  async admitPeer(roomSlug: string, targetPeerId: string): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('admit', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      targetPeerId,
+    });
+  }
+
+  async denyPeer(roomSlug: string, targetPeerId: string, reason?: string): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('deny', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      targetPeerId,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  async admitAll(roomSlug: string): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('admit-all', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+    });
+  }
+
+  async setWaitingRoom(roomSlug: string, enabled: boolean): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('set-waiting-room', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      enabled,
     });
   }
 

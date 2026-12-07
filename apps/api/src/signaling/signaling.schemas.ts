@@ -113,6 +113,38 @@ export const lockEventSchema = z
   })
   .strict();
 
+export const admitEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    targetPeerId: peerIdSchema,
+  })
+  .strict();
+
+export const denyEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    targetPeerId: peerIdSchema,
+    reason: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const admitAllEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+  })
+  .strict();
+
+export const setWaitingRoomEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    enabled: z.boolean(),
+  })
+  .strict();
+
 export type ValidationResult<T> =
   { ok: true; data: T } | { ok: false; code: SignalingErrorCode; message: string };
 

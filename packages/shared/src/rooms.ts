@@ -8,6 +8,7 @@ export interface RoomSummary {
   title: string;
   status: RoomStatus;
   requiresPasscode: boolean;
+  waitingRoomEnabled: boolean;
   role: RoomRole;
   hostId: string;
   hostDisplayName: string;
@@ -21,6 +22,7 @@ export interface RoomJoinInfo {
   title: string;
   status: RoomStatus;
   requiresPasscode: boolean;
+  waitingRoomEnabled: boolean;
   hostDisplayName: string;
   callerRole: RoomRole;
   authMode: 'user' | 'guest_invite';

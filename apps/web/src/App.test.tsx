@@ -141,6 +141,18 @@ describe('StatusPage & WebRTC helpers', () => {
           chatMessages: [],
           dataChannelOpenCount: 1,
           locked: false,
+          waitingRoomEnabled: true,
+          waitingPeers: [
+            {
+              peerId: 'wait-1',
+              displayName: 'Casey Waiter',
+              role: 'PARTICIPANT',
+              guest: true,
+              audioMuted: false,
+              videoMuted: false,
+              state: 'waiting',
+            },
+          ],
           audioMuted: false,
           videoMuted: false,
           screenSharing: false,
@@ -150,6 +162,7 @@ describe('StatusPage & WebRTC helpers', () => {
           relayNotice: 'Force Relay mode test notice',
           callError: null,
           kickedReason: null,
+          deniedReason: null,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -159,6 +172,10 @@ describe('StatusPage & WebRTC helpers', () => {
         onLeave={vi.fn(() => Promise.resolve(undefined))}
         onKickPeer={vi.fn(() => Promise.resolve(undefined))}
         onToggleLock={vi.fn(() => Promise.resolve(undefined))}
+        onAdmitPeer={vi.fn(() => Promise.resolve(undefined))}
+        onDenyPeer={vi.fn(() => Promise.resolve(undefined))}
+        onAdmitAllWaiting={vi.fn(() => Promise.resolve(undefined))}
+        onToggleWaitingRoom={vi.fn(() => Promise.resolve(undefined))}
         onCopyInvite={vi.fn(() => Promise.resolve(undefined))}
       />,
     );
@@ -169,6 +186,14 @@ describe('StatusPage & WebRTC helpers', () => {
     expect(screen.getByText('Force Relay mode test notice')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Force TURN relay mode' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy Guest Invite' })).toBeInTheDocument();
+    expect(screen.getByText('Waiting room')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle participants panel' }));
+    expect(screen.getByText('1 person waiting')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Admit Casey Waiter' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny Casey Waiter' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Admit all' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close side panel' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle chat panel' }));
     expect(screen.getByText('DataChannel Chat')).toBeInTheDocument();
@@ -341,6 +366,8 @@ describe('StatusPage & WebRTC helpers', () => {
           chatMessages: [],
           dataChannelOpenCount: 0,
           locked: false,
+          waitingRoomEnabled: false,
+          waitingPeers: [],
           audioMuted: false,
           videoMuted: false,
           screenSharing: false,
@@ -350,6 +377,7 @@ describe('StatusPage & WebRTC helpers', () => {
           relayNotice: null,
           callError: null,
           kickedReason: null,
+          deniedReason: null,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -381,6 +409,8 @@ describe('StatusPage & WebRTC helpers', () => {
           chatMessages: [],
           dataChannelOpenCount: 0,
           locked: false,
+          waitingRoomEnabled: false,
+          waitingPeers: [],
           audioMuted: false,
           videoMuted: false,
           screenSharing: false,
@@ -390,6 +420,7 @@ describe('StatusPage & WebRTC helpers', () => {
           relayNotice: null,
           callError: 'Lost connection',
           kickedReason: null,
+          deniedReason: null,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}

@@ -2,6 +2,7 @@ import type { PeerInfo, PeerSessionState, RoomRole } from '@meetsignal/shared';
 
 const ALLOWED_TRANSITIONS: Record<PeerSessionState, readonly PeerSessionState[]> = {
   connecting: ['connected', 'closed'],
+  waiting: ['connected', 'closed'],
   connected: ['reconnecting', 'closed'],
   reconnecting: ['connected', 'closed'],
   closed: [],

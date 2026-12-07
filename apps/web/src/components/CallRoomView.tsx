@@ -5,6 +5,7 @@ import {
   CheckIcon,
   CopyIcon,
   DesktopIcon,
+  HourglassIcon,
   LockKeyIcon,
   LockOpenIcon,
   MicrophoneIcon,
@@ -43,6 +44,10 @@ interface CallRoomViewProps {
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
   onToggleLock: () => Promise<void>;
+  onAdmitPeer?: (peerId: string) => Promise<void>;
+  onDenyPeer?: (peerId: string) => Promise<void>;
+  onAdmitAllWaiting?: () => Promise<void>;
+  onToggleWaitingRoom?: () => Promise<void>;
   onCopyInvite?: () => Promise<void>;
   onCloseRoom?: () => Promise<void>;
   onRetryReconnect?: () => void;
@@ -66,6 +71,10 @@ export function CallRoomView({
   onLeave,
   onKickPeer,
   onToggleLock,
+  onAdmitPeer,
+  onDenyPeer,
+  onAdmitAllWaiting,
+  onToggleWaitingRoom,
   onCopyInvite,
   onCloseRoom,
   onRetryReconnect,
@@ -98,6 +107,8 @@ export function CallRoomView({
   };
 
   const isHost = selfPeer.role === 'HOST';
+  const isStaff = selfPeer.role === 'HOST';
+  const waitingCount = callState.waitingPeers.length;
   const totalPeers = 1 + callState.peers.length;
   const localDisplayedStream =
     callState.screenSharing && callState.screenStream ? callState.screenStream : localStream;
@@ -137,6 +148,12 @@ export function CallRoomView({
               <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2.5 py-0.5 text-xs font-semibold text-warning">
                 <LockKeyIcon size={13} aria-hidden="true" />
                 <span>Locked</span>
+              </span>
+            ) : null}
+            {callState.waitingRoomEnabled ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-semibold text-secondary">
+                <HourglassIcon size={13} aria-hidden="true" />
+                <span>Waiting room</span>
               </span>
             ) : null}
           </div>
@@ -493,6 +510,73 @@ export function CallRoomView({
               </div>
             ) : (
               <div className="flex flex-1 flex-col justify-between overflow-y-auto p-4">
+                {isStaff && waitingCount > 0 ? (
+                  <div className="mb-4 space-y-2.5 rounded-lg border border-primary/40 bg-primary/5 p-3">
+                    <p
+                      role="status"
+                      aria-atomic="true"
+                      className="text-xs font-semibold uppercase tracking-wide text-secondary"
+                    >
+                      {waitingCount === 1
+                        ? '1 person waiting'
+                        : `${String(waitingCount)} people waiting`}
+                    </p>
+                    <ul className="space-y-2">
+                      {callState.waitingPeers.map((waiter) => (
+                        <li
+                          key={waiter.peerId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-foreground">
+                              {waiter.displayName}
+                            </p>
+                            <p className="font-mono text-xs text-muted-foreground">
+                              {waiter.guest ? 'Guest' : 'Participant'} · waiting
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {onAdmitPeer ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void onAdmitPeer(waiter.peerId);
+                                }}
+                                aria-label={`Admit ${waiter.displayName}`}
+                                className="inline-flex min-h-[44px] items-center rounded-md bg-accent px-3 py-1 text-xs font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
+                              >
+                                Admit
+                              </button>
+                            ) : null}
+                            {onDenyPeer ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void onDenyPeer(waiter.peerId);
+                                }}
+                                aria-label={`Deny ${waiter.displayName}`}
+                                className="inline-flex min-h-[44px] items-center rounded-md border border-destructive/50 bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive transition-colors duration-200 hover:bg-destructive/20"
+                              >
+                                Deny
+                              </button>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    {onAdmitAllWaiting ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onAdmitAllWaiting();
+                        }}
+                        className="flex w-full min-h-[44px] items-center justify-center rounded-lg border border-primary/50 bg-primary/10 px-3 py-2 text-sm font-semibold text-secondary transition-colors duration-200 hover:bg-primary/20"
+                      >
+                        Admit all
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <ul className="space-y-2.5">
                   {[selfPeer, ...callState.peers].map((p) => {
                     const isSelf = p.peerId === selfPeer.peerId;
@@ -541,6 +625,23 @@ export function CallRoomView({
                     <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                       Host Controls
                     </p>
+                    {onToggleWaitingRoom ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onToggleWaitingRoom();
+                        }}
+                        aria-pressed={callState.waitingRoomEnabled}
+                        className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-sm font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+                      >
+                        <HourglassIcon size={16} aria-hidden="true" />
+                        <span>
+                          {callState.waitingRoomEnabled
+                            ? 'Disable waiting room'
+                            : 'Enable waiting room'}
+                        </span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -707,6 +808,11 @@ export function CallRoomView({
           >
             <UsersThreeIcon size={18} aria-hidden="true" />
             <span className="hidden sm:inline">People</span>
+            {isStaff && waitingCount > 0 ? (
+              <span className="rounded-full bg-accent px-1.5 py-0.5 font-mono text-xs text-on-accent">
+                {String(waitingCount)}
+              </span>
+            ) : null}
           </button>
 
           <button

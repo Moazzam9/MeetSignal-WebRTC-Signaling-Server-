@@ -134,7 +134,7 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
   async function registerAndCreateRoom(
     email: string,
     displayName: string,
-    passcode?: string,
+    options?: { passcode?: string; waitingRoomEnabled?: boolean },
   ): Promise<{ token: string; room: RoomSummary }> {
     const regRes = await request(httpServer)
       .post('/auth/register')
@@ -145,11 +145,11 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     const roomRes = await request(httpServer)
       .post('/rooms')
       .set('Authorization', `Bearer ${token}`)
-      .send(
-        passcode
-          ? { title: `${displayName}'s Room`, passcode }
-          : { title: `${displayName}'s Room` },
-      )
+      .send({
+        title: `${displayName}'s Room`,
+        ...(options?.passcode ? { passcode: options.passcode } : {}),
+        ...(options?.waitingRoomEnabled ? { waitingRoomEnabled: true } : {}),
+      })
       .expect(201);
 
     return { token, room: roomRes.body as RoomSummary };

@@ -449,3 +449,152 @@ test.describe('MeetSignal Stage 4 Two-Browser WebRTC Call E2E', () => {
     }
   });
 });
+
+test.describe('MeetSignal Stage 5E Waiting Room Admission E2E', () => {
+  const hostEmail = `e2e-waiting-${String(Date.now())}@meetsignal.local`;
+
+  test.afterAll(async () => {
+    await cleanupTestUser(hostEmail);
+  });
+
+  test('host admits one waiting guest and denies another with server-authoritative admission and zero console errors', async ({
+    browser,
+  }) => {
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    const errors: string[] = [];
+
+    const hostContext = await browser.newContext({
+      permissions: ['camera', 'microphone', 'clipboard-read', 'clipboard-write'],
+      viewport: { width: 1440, height: 900 },
+    });
+    const admitContext = await browser.newContext({
+      permissions: ['camera', 'microphone'],
+      viewport: { width: 1440, height: 900 },
+    });
+    const denyContext = await browser.newContext({
+      permissions: ['camera', 'microphone'],
+      viewport: { width: 1440, height: 900 },
+    });
+
+    const hostPage = await hostContext.newPage();
+    const admitPage = await admitContext.newPage();
+    const denyPage = await denyContext.newPage();
+    trackErrors(hostPage, errors, 'WaitHost');
+    trackErrors(admitPage, errors, 'WaitAdmitGuest');
+    trackErrors(denyPage, errors, 'WaitDenyGuest');
+
+    const waitForLocalVideo = async (page: Page) => {
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const v = document.querySelector('video');
+            return v ? v.readyState >= 2 && v.videoWidth > 0 : false;
+          }),
+        )
+        .toBe(true);
+    };
+
+    try {
+      // 1. Host registers and creates a room with the waiting room enabled
+      await hostPage.goto('/register');
+      await hostPage.getByLabel('Display Name').fill('Host Wait');
+      await hostPage.getByLabel('Email Address').fill(hostEmail);
+      await hostPage.getByLabel('Password', { exact: true }).fill('StrongPass123!');
+      await hostPage.getByRole('button', { name: 'Create Account' }).click();
+      await expect(hostPage.getByRole('heading', { name: 'Create a New Room' })).toBeVisible();
+
+      await hostPage.getByLabel('Room Title').fill('Stage 5E Waiting Room');
+      await hostPage.getByLabel('Enable waiting room').check();
+      await hostPage.getByRole('button', { name: /Create & Enter Room/i }).click();
+
+      await expect(
+        hostPage.getByRole('heading', { name: 'Camera & Microphone Check' }),
+      ).toBeVisible();
+      await waitForLocalVideo(hostPage);
+      await hostPage.getByRole('button', { name: 'Join Meeting' }).click();
+      await expect(hostPage.getByText('1 / 4 Peers')).toBeVisible();
+      await expect(hostPage.getByText('Waiting room').first()).toBeVisible();
+
+      // 2. Host mints a guest invite link
+      const invitePromise = hostPage.waitForResponse(
+        (res) => res.url().includes('/invites') && res.status() === 201,
+      );
+      await hostPage.getByRole('button', { name: /Copy Guest Invite/i }).click();
+      const inviteRes = await invitePromise;
+      const inviteData = (await inviteRes.json()) as { invitePath: string };
+      expect(inviteData.invitePath).toContain('?invite=');
+
+      // 3. First guest arrives but is held in the waiting lobby (cannot see peers)
+      await admitPage.goto(inviteData.invitePath);
+      await expect(admitPage.getByRole('heading', { name: 'Stage 5E Waiting Room' })).toBeVisible();
+      await admitPage.getByLabel('Your Display Name').fill('Guest Carol');
+      await waitForLocalVideo(admitPage);
+      await admitPage.getByRole('button', { name: 'Join Meeting' }).click();
+
+      const waitingHeading = admitPage.getByRole('heading', {
+        name: 'Waiting to join Stage 5E Waiting Room',
+      });
+      await expect(waitingHeading).toBeVisible();
+      await expect(admitPage.getByRole('status')).toContainText('Waiting for the host to admit you');
+      await expect(admitPage.getByText(/Peers/)).toHaveCount(0);
+      await assertNoHorizontalOverflow(admitPage, 'Waiting guest 1440px');
+      await admitPage.screenshot({
+        path: path.join(screenshotDir, 'waiting-room-guest-1440px.png'),
+        fullPage: false,
+      });
+      for (const vp of VIEWPORTS) {
+        await admitPage.setViewportSize({ width: vp.width, height: vp.height });
+        await admitPage.waitForTimeout(150);
+        await assertNoHorizontalOverflow(admitPage, `Waiting guest ${vp.name}`);
+      }
+      await admitPage.setViewportSize({ width: 1440, height: 900 });
+
+      // 4. Second guest also waits
+      await denyPage.goto(inviteData.invitePath);
+      await expect(denyPage.getByRole('heading', { name: 'Stage 5E Waiting Room' })).toBeVisible();
+      await denyPage.getByLabel('Your Display Name').fill('Guest Dave');
+      await waitForLocalVideo(denyPage);
+      await denyPage.getByRole('button', { name: 'Join Meeting' }).click();
+      await expect(
+        denyPage.getByRole('heading', { name: 'Waiting to join Stage 5E Waiting Room' }),
+      ).toBeVisible();
+
+      // 5. Host sees both waiting guests and admits one, denies the other
+      await hostPage.getByRole('button', { name: 'Toggle participants panel' }).click();
+      await expect(hostPage.getByText('2 people waiting')).toBeVisible();
+      await hostPage.screenshot({
+        path: path.join(screenshotDir, 'waiting-room-host-panel-1440px.png'),
+        fullPage: false,
+      });
+
+      await hostPage.getByRole('button', { name: 'Admit Guest Carol' }).click();
+      await expect(hostPage.getByText('1 person waiting')).toBeVisible();
+
+      await hostPage.getByRole('button', { name: 'Deny Guest Dave' }).click();
+      await expect(hostPage.getByText(/(person|people) waiting/)).toHaveCount(0);
+
+      // 6. Admitted guest enters the call; denied guest is rejected
+      await expect(admitPage.getByText('2 / 4 Peers')).toBeVisible();
+      await expect(hostPage.getByText('2 / 4 Peers')).toBeVisible();
+      await expect(denyPage.getByRole('heading', { name: 'Admission declined' })).toBeVisible();
+
+      // 7. Bidirectional media flows between host and the admitted guest
+      await expect
+        .poll(async () =>
+          hostPage.evaluate(() => {
+            const tile = document.querySelector<HTMLVideoElement>(
+              '[data-testid^="video-tile-"]:not([data-testid="video-tile-local"]) video',
+            );
+            return tile ? tile.readyState >= 2 && tile.videoWidth > 0 : false;
+          }),
+        )
+        .toBe(true);
+
+      expect(errors, `Browser console/page errors detected:\n${errors.join('\n')}`).toEqual([]);
+    } finally {
+      await hostContext.close();
+      await admitContext.close();
+      await denyContext.close();
+    }
+  });
+});

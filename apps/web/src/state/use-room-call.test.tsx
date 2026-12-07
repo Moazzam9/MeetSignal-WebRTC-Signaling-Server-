@@ -321,4 +321,80 @@ describe('useRoomCall resilience & relay fallback', () => {
 
     expect(result.current.state.chatMessages.map((m) => m.id)).toEqual(['conv-1', 'conv-2']);
   });
+
+  it('holds a waiting join until admitted and surfaces denial without entering the call', async () => {
+    mocks.fetchIceServers.mockResolvedValue({
+      turnConfigured: false,
+      ttlSeconds: 0,
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    mocks.nextJoinAck = {
+      v: 1,
+      ok: true,
+      admission: 'waiting',
+      self: {
+        peerId: 'wait-guest',
+        displayName: 'Pat',
+        role: 'PARTICIPANT',
+        guest: true,
+        audioMuted: false,
+        videoMuted: false,
+        state: 'waiting',
+      },
+      peers: [],
+      locked: false,
+      waitingRoomEnabled: true,
+      waitingPeers: [],
+      chatHistory: [],
+    };
+
+    const { result } = renderHook(() => useRoomCall('wait-room'));
+    await act(async () => {
+      await result.current.joinCall({
+        roomSlug: 'wait-room',
+        auth: { inviteToken: 'invite', guestName: 'Pat' },
+        localStream: null,
+        audioMuted: false,
+        videoMuted: false,
+      });
+    });
+
+    expect(result.current.state.phase).toBe('waiting');
+    expect(result.current.state.peers).toHaveLength(0);
+
+    const signaling = mocks.signalingInstances[0];
+    if (!signaling) throw new Error('Expected signaling instance');
+
+    act(() => {
+      signaling.handlers.onAdmitted?.({
+        v: 1,
+        roomSlug: 'wait-room',
+        self: {
+          peerId: 'peer-guest',
+          displayName: 'Pat',
+          role: 'PARTICIPANT',
+          guest: true,
+          audioMuted: false,
+          videoMuted: false,
+          state: 'connected',
+        },
+        peers: [selfPeer],
+        locked: false,
+        chatHistory: [],
+      });
+    });
+
+    expect(result.current.state.phase).toBe('in-call');
+    expect(result.current.state.peers).toHaveLength(1);
+
+    act(() => {
+      signaling.handlers.onDenied?.({
+        v: 1,
+        roomSlug: 'wait-room',
+        reason: 'Admission denied',
+      });
+    });
+    expect(result.current.state.phase).toBe('denied');
+    expect(result.current.state.deniedReason).toBe('Admission denied');
+  });
 });

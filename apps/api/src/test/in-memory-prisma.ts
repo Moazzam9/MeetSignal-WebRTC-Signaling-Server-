@@ -30,6 +30,7 @@ interface StoredRoom {
   hostId: string;
   status: 'OPEN' | 'CLOSED';
   passcodeHash: string | null;
+  waitingRoomEnabled: boolean;
   createdAt: Date;
   closedAt: Date | null;
 }
@@ -150,6 +151,7 @@ export function createInMemoryPrisma(): PrismaService {
           title: string;
           hostId: string;
           passcodeHash: string | null;
+          waitingRoomEnabled?: boolean;
           members: { create: { userId: string; role: 'HOST' | 'PARTICIPANT' } };
         };
       }) => {
@@ -161,6 +163,7 @@ export function createInMemoryPrisma(): PrismaService {
           hostId: data.hostId,
           status: 'OPEN',
           passcodeHash: data.passcodeHash,
+          waitingRoomEnabled: data.waitingRoomEnabled === true,
           createdAt: now,
           closedAt: null,
         };
@@ -210,12 +213,11 @@ export function createInMemoryPrisma(): PrismaService {
         data,
       }: {
         where: { id: string };
-        data: { status: 'OPEN' | 'CLOSED'; closedAt: Date };
+        data: Partial<StoredRoom>;
       }) => {
         const room = rooms.find((r) => r.id === where.id);
         if (!room) return Promise.resolve(null);
-        room.status = data.status;
-        room.closedAt = data.closedAt;
+        Object.assign(room, data);
         const host = users.find((u) => u.id === room.hostId);
         return Promise.resolve({
           ...room,

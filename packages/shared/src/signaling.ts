@@ -4,7 +4,9 @@ export const SIGNALING_PROTOCOL_VERSION = 1 as const;
 export const MAX_ROOM_PARTICIPANTS = 4 as const;
 export const ROOM_CHAT_HISTORY_LIMIT = 50 as const;
 
-export type PeerSessionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+export type PeerSessionState = 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'waiting';
+
+export type AdmissionStatus = 'admitted' | 'waiting';
 
 export type SignalingEventName =
   | 'join'
@@ -20,6 +22,13 @@ export type SignalingEventName =
   | 'kick'
   | 'lock'
   | 'room-closed'
+  | 'admit'
+  | 'deny'
+  | 'admit-all'
+  | 'waiting-updated'
+  | 'admitted'
+  | 'denied'
+  | 'set-waiting-room'
   | 'error';
 
 export type SignalingErrorCode =
@@ -36,7 +45,8 @@ export type SignalingErrorCode =
   | 'INVALID_TARGET'
   | 'RATE_LIMITED'
   | 'DUPLICATE_SESSION'
-  | 'KICKED';
+  | 'KICKED'
+  | 'WAITING_DENIED';
 
 export interface PeerInfo {
   peerId: string;
@@ -70,6 +80,9 @@ export interface JoinAckPayload {
   peers?: PeerInfo[];
   locked?: boolean;
   resumed?: boolean;
+  admission?: AdmissionStatus;
+  waitingRoomEnabled?: boolean;
+  waitingPeers?: PeerInfo[];
   chatHistory?: ChatHistoryMessage[];
   error?: {
     code: SignalingErrorCode;
@@ -192,6 +205,52 @@ export interface RoomClosedEventPayload {
   roomSlug: string;
   reason: 'room-closed';
   closedAt: string;
+}
+
+export interface AdmitEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+}
+
+export interface DenyEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  reason?: string;
+}
+
+export interface AdmitAllEventPayload {
+  v: 1;
+  roomSlug: string;
+}
+
+export interface SetWaitingRoomEventPayload {
+  v: 1;
+  roomSlug: string;
+  enabled: boolean;
+}
+
+export interface WaitingUpdatedEventPayload {
+  v: 1;
+  roomSlug: string;
+  waitingPeers: PeerInfo[];
+  waitingRoomEnabled: boolean;
+}
+
+export interface AdmittedEventPayload {
+  v: 1;
+  roomSlug: string;
+  self: PeerInfo;
+  peers: PeerInfo[];
+  locked: boolean;
+  chatHistory: ChatHistoryMessage[];
+}
+
+export interface DeniedEventPayload {
+  v: 1;
+  roomSlug: string;
+  reason?: string;
 }
 
 export interface SignalingErrorEventPayload {
