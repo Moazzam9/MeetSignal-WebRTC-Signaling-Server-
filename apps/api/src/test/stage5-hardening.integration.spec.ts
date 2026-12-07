@@ -222,7 +222,10 @@ describe('Stage 5 Resilience & Hardening (HTTP + Socket.IO)', () => {
       .expect(200);
     expect(corrRes.headers['x-correlation-id']).toBe('corr-trace-987654');
     expect(corrRes.headers['referrer-policy']).toBe('no-referrer');
-    expect(corrRes.headers['content-security-policy']).toContain("default-src 'none'");
+    const csp = corrRes.headers['content-security-policy'];
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("connect-src 'self' wss: ws:");
+    expect(csp).toContain("frame-ancestors 'none'");
 
     const oversizedPayload = {
       email: 'big@example.com',
