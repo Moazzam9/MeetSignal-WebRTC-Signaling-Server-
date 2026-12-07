@@ -126,3 +126,64 @@ npm run dev
 - **Participant Management:** `kick` removes **and blocks** a participant — registered users are blocked by `userId`, guests by invite `jti` (`room_blocks`), so they cannot rejoin under a new display name. Mute is a **request** (`mute-request`/`mute-response`) the participant must accept. Per-room permissions gate who may `chat` and `screen-share` (`EVERYONE` vs `STAFF`).
 - **Persistent Room State:** Locked flag, waiting-room setting, chat/screen-share permissions, moderator roles (`room_members`), and the block list persist in PostgreSQL via migrations and survive restarts and empty-room sweeps.
 - **Invite Links & Room Expiry:** Guest invites carry a signed `jti` with an expiry and an optional `maxUses` cap enforced server-side (`INVITE_EXHAUSTED`); rooms accept an optional TTL (`expiresInSeconds`). Expired rooms reject joins with `ROOM_CLOSED` and evict active peers/waiters through the shared `room-closed` eviction path.
+
+---
+
+## Demo Mode & Solo Preview (Stage 6)
+
+MeetSignal ships a recruiter-friendly demo so a first-time visitor can explore the product alone.
+
+### Seeding demo data
+
+`npm run seed` is idempotent (upsert-only — safe to run repeatedly) and creates:
+
+- **Demo accounts** (passwords come from env vars; the defaults below are **local-only**):
+
+  | Role       | Email                           | Default password     | Env override              |
+  | ---------- | ------------------------------- | -------------------- | ------------------------- |
+  | Host       | `demo-host@meetsignal.dev`      | `Demo-Host-2026`     | `DEMO_HOST_PASSWORD`      |
+  | Moderator  | `demo-moderator@meetsignal.dev` | `Demo-Mod-2026`      | `DEMO_MODERATOR_PASSWORD` |
+  | Guest      | `demo-guest@meetsignal.dev`     | `Demo-Guest-2026`    | `DEMO_GUEST_PASSWORD`     |
+
+- **Seeded rooms** (protected — demo users cannot close, delete, or modify them):
+  `demo-open-room` (open), `demo-waiting-room` (waiting room enabled), and
+  `demo-passcode-room` (passcode `demo1234`).
+
+> **Production guard:** the API refuses to boot with `NODE_ENV=production` +
+> `DEMO_MODE=true` unless all three `DEMO_*_PASSWORD` vars are set to non-default
+> secrets, and `npm run seed` refuses to provision default demo passwords in
+> production.
+
+### Enabling the demo UI
+
+Set `DEMO_MODE=true` in `apps/api/.env` and restart the API. The login page then
+shows a demo banner and a credentials card with one-click **Sign in as demo
+host** / **Sign in as demo guest** buttons, plus a **Preview the call
+experience** link.
+
+Demo accounts cannot change their password, email, or delete their account.
+
+### Solo preview
+
+**Preview the call experience** (also on the signed-out lobby) opens the real
+in-call UI with your own camera — mute, camera toggle, screen share, device
+switching, and layout all work — labeled *"Preview: no one else is in this
+room"*. It never creates a room and never touches signaling. If camera or
+microphone permission is denied, a graceful notice is shown instead.
+
+### Try it with two tabs
+
+Open the app in two browser windows: sign in as the **demo host** in one and
+the **demo guest** in the other. As the host, create a room with the waiting
+room enabled, then join as the guest in the second window to see the waiting
+lobby and try admit/deny and moderator controls — no second person needed.
+
+### Abuse protection
+
+- Rate limits on sign-in and room creation (per IP via the global throttler, per
+  user via `ROOM_CREATE_RATE_LIMIT_PER_MINUTE`).
+- Caps: `MAX_ROOMS_PER_USER` (default 10) rooms per user and
+  `MAX_TOTAL_VISITOR_ROOMS` (default 100) visitor-created rooms total.
+- Visitor-created rooms expire after `VISITOR_ROOM_TTL_SECONDS` (default 7200 /
+  2 hours); a scheduled cleanup job closes them through the same `room-closed`
+  eviction path used for room closure, disconnecting any active peers.

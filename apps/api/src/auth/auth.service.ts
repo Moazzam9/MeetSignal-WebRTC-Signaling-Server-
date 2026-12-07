@@ -1,14 +1,27 @@
-import { ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type { AuthTokenResponse, UserSummary } from '@meetsignal/shared';
+import type {
+  AuthTokenResponse,
+  DemoConfigResponse,
+  UserSummary,
+} from '@meetsignal/shared';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { EnvConfig } from '../config/env';
+import { DEMO_ACCOUNTS, type DemoAccountDefinition } from '../config/demo';
 import { hashSecret, verifySecret } from '../common/password.util';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AccessTokenPayload } from './auth.constants';
+import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { LoginDto } from './dto/login.dto';
 import type { RegisterDto } from './dto/register.dto';
+import type { UpdateProfileDto } from './dto/update-profile.dto';
 
 const DUMMY_ARGON2ID_HASH =
   '$argon2id$v=19$m=19456,t=2,p=1$GJ64+B72s37ICv8x3/ttSQ$/2MnIivAFLgUxogh2Szua8GitbY5buIP46I62MyyM8U';
@@ -224,6 +237,109 @@ export class AuthService {
     }
 
     return this.toUserSummary(user);
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDto): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, isDemo: true },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('User account no longer exists');
+    }
+
+    if (user.isDemo) {
+      throw new ForbiddenException('Demo accounts cannot change their password.');
+    }
+
+    const currentValid = await verifySecret(user.passwordHash, dto.currentPassword);
+    if (!currentValid) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+
+    const passwordHash = await hashSecret(dto.newPassword);
+    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+  }
+
+  async updateProfile(userId: string, dto: UpdateProfileDto): Promise<UserSummary> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, isDemo: true },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('User account no longer exists');
+    }
+
+    const emailChanging = dto.email !== undefined && dto.email !== user.email;
+    if (emailChanging && user.isDemo) {
+      throw new ForbiddenException('Demo accounts cannot change their email address.');
+    }
+
+    if (emailChanging && dto.email) {
+      const existing = await this.prisma.user.findUnique({
+        where: { email: dto.email },
+        select: { id: true },
+      });
+      if (existing && existing.id !== userId) {
+        throw new ConflictException('Email is already registered');
+      }
+    }
+
+    const data: { email?: string; displayName?: string } = {};
+    if (emailChanging && dto.email) {
+      data.email = dto.email;
+    }
+    if (dto.displayName !== undefined) {
+      data.displayName = dto.displayName;
+    }
+
+    if (Object.keys(data).length > 0) {
+      await this.prisma.user.update({ where: { id: userId }, data });
+    }
+
+    return this.getProfile(userId);
+  }
+
+  async deleteAccount(userId: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, isDemo: true },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('User account no longer exists');
+    }
+
+    if (user.isDemo) {
+      throw new ForbiddenException('Demo accounts cannot be deleted.');
+    }
+
+    await this.prisma.user.delete({ where: { id: userId } });
+  }
+
+  getDemoConfig(): DemoConfigResponse {
+    const demoMode = this.configService.get('DEMO_MODE', { infer: true });
+    if (!demoMode) {
+      return { demoMode: false, accounts: [] };
+    }
+
+    return {
+      demoMode: true,
+      accounts: DEMO_ACCOUNTS.map((account) => ({
+        role: account.role,
+        label: account.label,
+        email: account.email,
+        displayName: account.displayName,
+        password: this.resolveDemoPassword(account),
+      })),
+    };
+  }
+
+  private resolveDemoPassword(account: DemoAccountDefinition): string {
+    const fromEnv = this.configService.get(account.passwordEnvKey, { infer: true });
+    return fromEnv ?? account.defaultPassword;
   }
 
   private async createSessionForUser(

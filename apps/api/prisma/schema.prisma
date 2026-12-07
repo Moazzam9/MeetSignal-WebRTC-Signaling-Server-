@@ -37,6 +37,7 @@ model User {
   email         String         @unique
   displayName   String
   passwordHash  String
+  isDemo        Boolean        @default(false)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   refreshTokens RefreshToken[]
@@ -75,6 +76,7 @@ model Room {
   locked                Boolean        @default(false)
   chatPermission        RoomPermission @default(EVERYONE)
   screenSharePermission RoomPermission @default(EVERYONE)
+  isSeeded              Boolean        @default(false)
   createdAt             DateTime       @default(now())
   closedAt              DateTime?
   expiresAt             DateTime?

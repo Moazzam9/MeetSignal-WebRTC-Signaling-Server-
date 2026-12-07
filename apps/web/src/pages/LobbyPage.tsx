@@ -221,6 +221,24 @@ export function LobbyPage() {
               Create Account
             </Link>
           </div>
+
+          <div className="mt-6 border-t border-border pt-6">
+            <p className="text-sm font-semibold text-foreground">
+              Just exploring? No account needed.
+            </p>
+            <p className="mx-auto mt-1 max-w-lg text-xs text-muted-foreground">
+              Open the in-call interface with your own camera to try mute, camera toggle, screen
+              sharing, and device switching — nothing is shared and no room is created.
+            </p>
+            <Link
+              to="/preview"
+              data-testid="lobby-preview-link"
+              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-lg border-2 border-primary bg-transparent px-5 py-2.5 text-sm font-semibold text-secondary transition-colors duration-200 hover:bg-primary/10"
+            >
+              <VideoCameraIcon size={18} aria-hidden="true" />
+              <span>Preview the call experience</span>
+            </Link>
+          </div>
         </section>
       ) : (
         <div className="grid gap-6 lg:grid-cols-12">

@@ -1,4 +1,4 @@
-import type { AuthTokenResponse, UserSummary } from '@meetsignal/shared';
+import type { AuthTokenResponse, DemoConfigResponse, UserSummary } from '@meetsignal/shared';
 import { apiRequest } from './api-client';
 
 export function registerUser(input: {
@@ -42,5 +42,11 @@ export function fetchCurrentUser(accessToken: string): Promise<UserSummary> {
   return apiRequest<UserSummary>('/auth/me', {
     method: 'GET',
     accessToken,
+  });
+}
+
+export function fetchDemoConfig(): Promise<DemoConfigResponse> {
+  return apiRequest<DemoConfigResponse>('/auth/demo-config', {
+    method: 'GET',
   });
 }

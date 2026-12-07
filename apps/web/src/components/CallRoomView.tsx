@@ -6,6 +6,7 @@ import {
   CopyIcon,
   DesktopIcon,
   HourglassIcon,
+  InfoIcon,
   LockKeyIcon,
   LockOpenIcon,
   MicrophoneIcon,
@@ -31,6 +32,7 @@ import { VideoTile } from './VideoTile';
 interface CallRoomViewProps {
   roomTitle: string;
   roomSlug: string;
+  previewNotice?: string;
   localStream: MediaStream | null;
   callState: RoomCallState;
   onToggleAudio: () => void;
@@ -62,6 +64,7 @@ type SidePanelTab = 'chat' | 'participants' | 'stats' | 'devices' | null;
 export function CallRoomView({
   roomTitle,
   roomSlug,
+  previewNotice,
   localStream,
   callState,
   onToggleAudio,
@@ -192,6 +195,18 @@ export function CallRoomView({
           ) : null}
         </div>
       </div>
+
+      {previewNotice ? (
+        <div
+          role="status"
+          className="mx-auto mt-3 flex w-full max-w-7xl items-center gap-2 px-4 sm:px-6"
+        >
+          <div className="flex w-full items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-4 py-2.5 text-sm text-foreground">
+            <InfoIcon size={18} weight="fill" className="shrink-0 text-primary" aria-hidden="true" />
+            <span>{previewNotice}</span>
+          </div>
+        </div>
+      ) : null}
 
       {callState.connectionStatus === 'reconnecting' ? (
         <div

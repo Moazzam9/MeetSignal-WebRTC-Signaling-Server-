@@ -39,6 +39,9 @@ export default defineConfig({
       url: 'http://localhost:3001/health',
       reuseExistingServer: !process.env['CI'],
       timeout: 60_000,
+      env: {
+        DEMO_MODE: 'true',
+      },
     },
     {
       command: 'npx vite preview --host localhost --port 5173 --strictPort',

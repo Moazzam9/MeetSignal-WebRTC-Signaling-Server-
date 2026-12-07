@@ -1,9 +1,11 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Req,
   Res,
@@ -11,15 +13,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
-import type { AuthTokenResponse, UserSummary } from '@meetsignal/shared';
+import type { AuthTokenResponse, DemoConfigResponse, UserSummary } from '@meetsignal/shared';
 import type { CookieOptions, Request, Response } from 'express';
 import type { EnvConfig } from '../config/env';
 import { REFRESH_COOKIE_NAME, type AuthenticatedUser } from './auth.constants';
 import { AuthService, type RequestClientMeta } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -102,6 +106,51 @@ export class AuthController {
       throw new UnauthorizedException('Authentication required');
     }
     return this.authService.getProfile(user.id);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Get('demo-config')
+  getDemoConfig(): DemoConfigResponse {
+    return this.authService.getDemoConfig();
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Post('change-password')
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Body() dto: ChangePasswordDto,
+  ): Promise<void> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    await this.authService.changePassword(user.id, dto);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Patch('me')
+  async updateProfile(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Body() dto: UpdateProfileDto,
+  ): Promise<UserSummary> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.authService.updateProfile(user.id, dto);
+  }
+
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Delete('me')
+  async deleteAccount(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    await this.authService.deleteAccount(user.id);
+    this.clearRefreshCookie(res);
   }
 
   private extractMeta(req: Request): RequestClientMeta {

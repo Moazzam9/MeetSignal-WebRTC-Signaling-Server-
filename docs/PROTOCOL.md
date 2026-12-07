@@ -1,4 +1,4 @@
-﻿# MeetSignal Signaling Protocol (v1)
+﻿﻿# MeetSignal Signaling Protocol (v1)
 
 Versioned WebRTC signaling protocol over Socket.IO (`v: 1`).
 

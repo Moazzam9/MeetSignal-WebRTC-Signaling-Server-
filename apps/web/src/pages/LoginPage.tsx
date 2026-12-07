@@ -1,8 +1,17 @@
-import { useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { SignInIcon, WarningCircleIcon } from '@phosphor-icons/react';
+import {
+  InfoIcon,
+  PlayCircleIcon,
+  SignInIcon,
+  SparkleIcon,
+  UsersThreeIcon,
+  WarningCircleIcon,
+} from '@phosphor-icons/react';
+import type { DemoAccountSummary, DemoConfigResponse } from '@meetsignal/shared';
 import { FormField } from '../components/FormField';
 import { ApiClientError } from '../lib/api-client';
+import { fetchDemoConfig } from '../lib/auth-api';
 import { sanitizeRedirectPath } from '../lib/auth-redirect';
 import { useAuth } from '../state/use-auth';
 
@@ -23,6 +32,26 @@ export function LoginPage() {
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const summaryRef = useRef<HTMLDivElement | null>(null);
+
+  const [demoConfig, setDemoConfig] = useState<DemoConfigResponse | null>(null);
+  const [demoSigningIn, setDemoSigningIn] = useState<string | null>(null);
+
+  useEffect(() => {
+    const cancelledRef = { current: false };
+    void (async () => {
+      try {
+        const config = await fetchDemoConfig();
+        if (!cancelledRef.current) {
+          setDemoConfig(config);
+        }
+      } catch {
+        // Demo config is optional; ignore failures so normal sign-in still works.
+      }
+    })();
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, []);
 
   const validate = (nextEmail = email, nextPassword = password): LoginErrors => {
     const next: LoginErrors = {};
@@ -58,10 +87,47 @@ export function LoginPage() {
     }
   };
 
+  const handleDemoSignIn = async (account: DemoAccountSummary) => {
+    setServerError(null);
+    setDemoSigningIn(account.role);
+    try {
+      await login({ email: account.email, password: account.password });
+      void navigate(redirectTarget, { replace: true });
+    } catch (err: unknown) {
+      const msg = err instanceof ApiClientError ? err.message : 'Unable to sign in right now';
+      setServerError(msg);
+      summaryRef.current?.focus();
+    } finally {
+      setDemoSigningIn(null);
+    }
+  };
+
   const hasFieldErrors = Boolean(errors.email ?? errors.password);
+  const demoMode = demoConfig?.demoMode === true;
 
   return (
     <main className="mx-auto max-w-md px-4 py-12 sm:px-6">
+      {demoMode ? (
+        <div
+          data-testid="demo-banner"
+          className="mb-5 flex items-start gap-3 rounded-xl border border-primary/40 bg-primary/10 p-3.5 text-sm text-foreground"
+        >
+          <SparkleIcon
+            size={20}
+            weight="fill"
+            className="mt-0.5 shrink-0 text-primary"
+            aria-hidden="true"
+          />
+          <div className="space-y-0.5">
+            <p className="font-semibold">Demo mode</p>
+            <p className="text-xs text-muted-foreground">
+              Explore MeetSignal without an account. This is a shared public demo, so please avoid
+              entering real names, emails, or secrets.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       <div className="rounded-xl border border-border bg-card p-6 shadow-md sm:p-8">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
@@ -172,6 +238,90 @@ export function LoginPage() {
           </Link>
         </p>
       </div>
+
+      {demoMode ? (
+        <div
+          data-testid="demo-credentials-card"
+          className="mt-5 rounded-xl border border-border bg-card p-6 shadow-md sm:p-8"
+        >
+          <div className="flex items-center gap-2">
+            <UsersThreeIcon size={20} weight="duotone" className="text-primary" aria-hidden="true" />
+            <h2 className="text-lg font-bold tracking-tight text-foreground">Demo credentials</h2>
+          </div>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Pick a role below to sign in instantly — no password typing required.
+          </p>
+
+          <ul className="mt-4 space-y-3">
+            {demoConfig.accounts.map((account) => (
+              <li
+                key={account.role}
+                className="rounded-lg border border-border bg-muted/40 p-3.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold text-foreground">{account.label}</p>
+                    <dl className="space-y-0.5 font-mono text-xs text-muted-foreground">
+                      <div className="flex gap-1.5">
+                        <dt className="sr-only">Email</dt>
+                        <dd className="break-all">{account.email}</dd>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <dt className="sr-only">Password</dt>
+                        <dd className="break-all">{account.password}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`demo-signin-${account.role}`}
+                    disabled={demoSigningIn !== null}
+                    onClick={() => {
+                      void handleDemoSignIn(account);
+                    }}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-primary/60 bg-primary/10 px-3.5 py-2 text-sm font-semibold text-foreground transition-colors duration-200 hover:bg-primary/20 disabled:opacity-60"
+                  >
+                    <SignInIcon size={16} weight="bold" aria-hidden="true" />
+                    <span>
+                      {demoSigningIn === account.role
+                        ? 'Signing in...'
+                        : `Sign in as demo ${account.role}`}
+                    </span>
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <div
+            data-testid="demo-two-tabs-note"
+            className="mt-4 flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5"
+          >
+            <InfoIcon
+              size={18}
+              weight="fill"
+              className="mt-0.5 shrink-0 text-secondary"
+              aria-hidden="true"
+            />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              <span className="font-semibold text-foreground">Try it with two tabs:</span> open this
+              app in two browser windows and sign in as the demo host in one and the demo guest in
+              the other. As the host, create a room with the waiting room enabled, then join as the
+              guest in the second window to approve them and try the moderator controls — no second
+              person needed.
+            </p>
+          </div>
+
+          <Link
+            to="/preview"
+            data-testid="demo-preview-link"
+            className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border-2 border-primary bg-transparent px-5 py-2.5 text-sm font-semibold text-secondary transition-colors duration-200 hover:bg-primary/10"
+          >
+            <PlayCircleIcon size={18} aria-hidden="true" />
+            <span>Preview the call experience</span>
+          </Link>
+        </div>
+      ) : null}
     </main>
   );
 }

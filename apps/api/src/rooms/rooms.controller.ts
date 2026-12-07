@@ -28,6 +28,7 @@ import { RoomsService } from './rooms.service';
 export class RoomsController {
   constructor(private readonly roomsService: RoomsService) {}
 
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post()
   async createRoom(
     @CurrentUser() user: AuthenticatedUser | undefined,

@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppHeader } from './components/AppHeader';
 import { LobbyPage } from './pages/LobbyPage';
 import { LoginPage } from './pages/LoginPage';
+import { PreviewPage } from './pages/PreviewPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { RoomPage } from './pages/RoomPage';
 import { StatusPage } from './pages/StatusPage';
@@ -19,6 +20,7 @@ export function App() {
               <Route path="/" element={<LobbyPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
+              <Route path="/preview" element={<PreviewPage />} />
               <Route path="/rooms/:slug" element={<RoomPage />} />
               <Route path="/status" element={<StatusPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />

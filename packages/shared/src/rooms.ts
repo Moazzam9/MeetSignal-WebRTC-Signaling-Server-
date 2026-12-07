@@ -21,6 +21,7 @@ export interface RoomSummary {
   role: RoomRole;
   hostId: string;
   hostDisplayName: string;
+  isSeeded: boolean;
   createdAt: string;
   closedAt: string | null;
   expiresAt: string | null;

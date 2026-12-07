@@ -1,12 +1,14 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'node:crypto';
 import type { EnvConfig } from '../config/env';
 import type { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from './auth.service';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 function makeDto<T extends object>(Cls: new () => T, values: Partial<T>): T {
   return Object.assign(new Cls(), values);
@@ -17,6 +19,7 @@ interface MockUser {
   email: string;
   displayName: string;
   passwordHash: string;
+  isDemo: boolean;
   createdAt: Date;
 }
 
@@ -50,18 +53,33 @@ describe('AuthService', () => {
           return Promise.resolve(found ?? null);
         }),
         create: jest.fn(
-          ({ data }: { data: { email: string; displayName: string; passwordHash: string } }) => {
+          ({ data }: { data: { email: string; displayName: string; passwordHash: string; isDemo?: boolean } }) => {
             const created: MockUser = {
               id: `user-${String(users.length + 1)}`,
               email: data.email,
               displayName: data.displayName,
               passwordHash: data.passwordHash,
+              isDemo: data.isDemo === true,
               createdAt: new Date(),
             };
             users.push(created);
             return Promise.resolve(created);
           },
         ),
+        update: jest.fn(
+          ({ where, data }: { where: { id: string }; data: Partial<MockUser> }) => {
+            const user = users.find((u) => u.id === where.id);
+            if (!user) return Promise.resolve(null);
+            Object.assign(user, data);
+            return Promise.resolve(user);
+          },
+        ),
+        delete: jest.fn(({ where }: { where: { id: string } }) => {
+          const index = users.findIndex((u) => u.id === where.id);
+          if (index === -1) return Promise.resolve(null);
+          const [removed] = users.splice(index, 1);
+          return Promise.resolve(removed);
+        }),
       },
       refreshToken: {
         create: jest.fn(
@@ -235,5 +253,74 @@ describe('AuthService', () => {
 
     await service.logoutAll(s2.response.user.id);
     await expect(service.refresh(s2.refreshToken, {})).rejects.toThrow(UnauthorizedException);
+  });
+
+  describe('demo account immutability', () => {
+    async function seedDemoUser(): Promise<MockUser> {
+      const registered = await service.register(
+        makeDto(RegisterDto, {
+          email: 'demo@example.com',
+          displayName: 'Demo User',
+          password: 'Password123!',
+        }),
+        {},
+      );
+      const demo = users.find((u) => u.id === registered.response.user.id);
+      if (!demo) throw new Error('Demo user not found in mock store');
+      demo.isDemo = true;
+      return demo;
+    }
+
+    it('forbids demo accounts from changing their password', async () => {
+      const demo = await seedDemoUser();
+      await expect(
+        service.changePassword(
+          demo.id,
+          makeDto(ChangePasswordDto, {
+            currentPassword: 'Password123!',
+            newPassword: 'NewPassword123!',
+          }),
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('forbids demo accounts from changing their email', async () => {
+      const demo = await seedDemoUser();
+      await expect(
+        service.updateProfile(demo.id, makeDto(UpdateProfileDto, { email: 'newemail@example.com' })),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('forbids deleting demo accounts', async () => {
+      const demo = await seedDemoUser();
+      await expect(service.deleteAccount(demo.id)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('allows non-demo users to change their password and delete their account', async () => {
+      const registered = await service.register(
+        makeDto(RegisterDto, {
+          email: 'normal@example.com',
+          displayName: 'Normal User',
+          password: 'Password123!',
+        }),
+        {},
+      );
+      const normal = users.find((u) => u.id === registered.response.user.id);
+      if (!normal) throw new Error('Normal user not found in mock store');
+      expect(normal.isDemo).toBe(false);
+
+      await expect(
+        service.changePassword(
+          normal.id,
+          makeDto(ChangePasswordDto, {
+            currentPassword: 'Password123!',
+            newPassword: 'NewPassword123!',
+          }),
+        ),
+      ).resolves.toBeUndefined();
+
+      await expect(service.deleteAccount(normal.id)).resolves.toBeUndefined();
+      expect(users.find((u) => u.id === normal.id)).toBeUndefined();
+    });
   });
 });

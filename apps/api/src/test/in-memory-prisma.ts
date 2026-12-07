@@ -6,6 +6,7 @@ interface StoredUser {
   email: string;
   displayName: string;
   passwordHash: string;
+  isDemo: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,6 +35,7 @@ interface StoredRoom {
   locked: boolean;
   chatPermission: 'EVERYONE' | 'STAFF';
   screenSharePermission: 'EVERYONE' | 'STAFF';
+  isSeeded: boolean;
   createdAt: Date;
   closedAt: Date | null;
   expiresAt: Date | null;
@@ -72,6 +74,7 @@ export function createInMemoryPrisma(): PrismaService {
   const members: StoredMember[] = [];
   const roomBlocks: StoredRoomBlock[] = [];
   const roomInvites: StoredRoomInvite[] = [];
+  const metadata: { key: string; value: string }[] = [];
 
   const prisma = {
     ping: () => Promise.resolve({ status: 'up' as const, latencyMs: 1 }),
@@ -85,7 +88,7 @@ export function createInMemoryPrisma(): PrismaService {
       create: ({
         data,
       }: {
-        data: { email: string; displayName: string; passwordHash: string };
+        data: { email: string; displayName: string; passwordHash: string; isDemo?: boolean };
       }) => {
         const now = new Date();
         const created: StoredUser = {
@@ -93,11 +96,76 @@ export function createInMemoryPrisma(): PrismaService {
           email: data.email,
           displayName: data.displayName,
           passwordHash: data.passwordHash,
+          isDemo: data.isDemo === true,
           createdAt: now,
           updatedAt: now,
         };
         users.push(created);
         return Promise.resolve(created);
+      },
+      upsert: ({
+        where,
+        update,
+        create,
+      }: {
+        where: { email: string };
+        update: Partial<Pick<StoredUser, 'displayName' | 'passwordHash' | 'isDemo'>>;
+        create: {
+          email: string;
+          displayName: string;
+          passwordHash: string;
+          isDemo?: boolean;
+        };
+      }) => {
+        const existing = users.find((u) => u.email === where.email);
+        if (existing) {
+          Object.assign(existing, update, { updatedAt: new Date() });
+          return Promise.resolve(existing);
+        }
+        const now = new Date();
+        const created: StoredUser = {
+          id: randomUUID(),
+          email: create.email,
+          displayName: create.displayName,
+          passwordHash: create.passwordHash,
+          isDemo: create.isDemo === true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        users.push(created);
+        return Promise.resolve(created);
+      },
+      update: ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Partial<Pick<StoredUser, 'email' | 'displayName' | 'passwordHash'>>;
+      }) => {
+        const user = users.find((u) => u.id === where.id);
+        if (!user) return Promise.resolve(null);
+        Object.assign(user, data, { updatedAt: new Date() });
+        return Promise.resolve(user);
+      },
+      delete: ({ where }: { where: { id: string } }) => {
+        const index = users.findIndex((u) => u.id === where.id);
+        if (index === -1) return Promise.resolve(null);
+        const [removed] = users.splice(index, 1);
+        return Promise.resolve(removed);
+      },
+      count: ({ where }: { where?: { isDemo?: boolean } } = {}) => {
+        const filters = where ?? {};
+        const total = users.filter(
+          (u) => filters.isDemo === undefined || u.isDemo === filters.isDemo,
+        ).length;
+        return Promise.resolve(total);
+      },
+      findMany: ({ where }: { where?: { isDemo?: boolean } } = {}) => {
+        const filters = where ?? {};
+        const matching = users.filter(
+          (u) => filters.isDemo === undefined || u.isDemo === filters.isDemo,
+        );
+        return Promise.resolve(matching);
       },
     },
     refreshToken: {
@@ -179,6 +247,7 @@ export function createInMemoryPrisma(): PrismaService {
           locked?: boolean;
           chatPermission?: 'EVERYONE' | 'STAFF';
           screenSharePermission?: 'EVERYONE' | 'STAFF';
+          isSeeded?: boolean;
           expiresAt?: Date | null;
           members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
         };
@@ -195,6 +264,7 @@ export function createInMemoryPrisma(): PrismaService {
           locked: data.locked === true,
           chatPermission: data.chatPermission ?? 'EVERYONE',
           screenSharePermission: data.screenSharePermission ?? 'EVERYONE',
+          isSeeded: data.isSeeded === true,
           createdAt: now,
           closedAt: null,
           expiresAt: data.expiresAt ?? null,
@@ -213,7 +283,22 @@ export function createInMemoryPrisma(): PrismaService {
           host: { displayName: host?.displayName ?? 'Host' },
         });
       },
-      findMany: ({ where }: { where: { OR: Array<{ hostId?: string }> } }) => {
+      findMany: ({ where }: { where?: { OR: Array<{ hostId?: string }> } } = {}) => {
+        if (!where?.OR) {
+          return Promise.resolve(
+            rooms
+              .slice()
+              .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+              .map((r) => {
+                const host = users.find((u) => u.id === r.hostId);
+                return {
+                  ...r,
+                  host: { displayName: host?.displayName ?? 'Host' },
+                  members: [],
+                };
+              }),
+          );
+        }
         const userId = where.OR[0]?.hostId ?? '';
         const matching = rooms
           .filter(
@@ -240,6 +325,20 @@ export function createInMemoryPrisma(): PrismaService {
           host: { displayName: host?.displayName ?? 'Host' },
         });
       },
+      count: ({
+        where,
+      }: {
+        where?: { hostId?: string; status?: 'OPEN' | 'CLOSED'; isSeeded?: boolean };
+      } = {}) => {
+        const filters = where ?? {};
+        const total = rooms.filter((r) => {
+          if (filters.hostId !== undefined && r.hostId !== filters.hostId) return false;
+          if (filters.status !== undefined && r.status !== filters.status) return false;
+          if (filters.isSeeded !== undefined && r.isSeeded !== filters.isSeeded) return false;
+          return true;
+        }).length;
+        return Promise.resolve(total);
+      },
       update: ({
         where,
         data,
@@ -253,6 +352,55 @@ export function createInMemoryPrisma(): PrismaService {
         const host = users.find((u) => u.id === room.hostId);
         return Promise.resolve({
           ...room,
+          host: { displayName: host?.displayName ?? 'Host' },
+        });
+      },
+      upsert: ({
+        where,
+        update,
+        create,
+      }: {
+        where: { slug: string };
+        update: Partial<StoredRoom>;
+        create: {
+          slug: string;
+          title: string;
+          hostId: string;
+          waitingRoomEnabled?: boolean;
+          passcodeHash: string | null;
+          isSeeded?: boolean;
+        };
+      }) => {
+        const existing = rooms.find((r) => r.slug === where.slug);
+        if (existing) {
+          Object.assign(existing, update);
+          const host = users.find((u) => u.id === existing.hostId);
+          return Promise.resolve({
+            ...existing,
+            host: { displayName: host?.displayName ?? 'Host' },
+          });
+        }
+        const now = new Date();
+        const created: StoredRoom = {
+          id: randomUUID(),
+          slug: create.slug,
+          title: create.title,
+          hostId: create.hostId,
+          status: 'OPEN',
+          passcodeHash: create.passcodeHash,
+          waitingRoomEnabled: create.waitingRoomEnabled === true,
+          locked: false,
+          chatPermission: 'EVERYONE',
+          screenSharePermission: 'EVERYONE',
+          isSeeded: create.isSeeded === true,
+          createdAt: now,
+          closedAt: null,
+          expiresAt: null,
+        };
+        rooms.push(created);
+        const host = users.find((u) => u.id === created.hostId);
+        return Promise.resolve({
+          ...created,
           host: { displayName: host?.displayName ?? 'Host' },
         });
       },
@@ -384,6 +532,26 @@ export function createInMemoryPrisma(): PrismaService {
           invite.uses += data.uses.increment;
         }
         return Promise.resolve(invite);
+      },
+    },
+    systemMetadata: {
+      upsert: ({
+        where,
+        update,
+        create,
+      }: {
+        where: { key: string };
+        update: { value: string };
+        create: { key: string; value: string };
+      }) => {
+        const existing = metadata.find((m) => m.key === where.key);
+        if (existing) {
+          existing.value = update.value;
+          return Promise.resolve(existing);
+        }
+        const created = { key: create.key, value: create.value, updatedAt: new Date() };
+        metadata.push(created);
+        return Promise.resolve(created);
       },
     },
     $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),

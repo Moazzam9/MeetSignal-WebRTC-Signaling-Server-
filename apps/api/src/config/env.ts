@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEMO_ACCOUNTS, type DemoPasswordEnvKey } from './demo';
 
 const postgresUrlSchema = z
   .string()
@@ -77,6 +78,15 @@ export const envSchema = z.object({
   TURN_SECRET: optionalSecretSchema(16),
   TURN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(600),
   METRICS_TOKEN: optionalSecretSchema(16),
+  DEMO_MODE: booleanStringSchema(false),
+  DEMO_HOST_PASSWORD: optionalSecretSchema(8),
+  DEMO_MODERATOR_PASSWORD: optionalSecretSchema(8),
+  DEMO_GUEST_PASSWORD: optionalSecretSchema(8),
+  MAX_ROOMS_PER_USER: z.coerce.number().int().min(1).max(1000).default(10),
+  MAX_TOTAL_VISITOR_ROOMS: z.coerce.number().int().min(1).max(100000).default(100),
+  VISITOR_ROOM_TTL_SECONDS: z.coerce.number().int().min(300).max(86400).default(7200),
+  ROOM_CREATE_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(30),
+  ROOM_CLEANUP_INTERVAL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
 });
 
 export interface EnvConfig {
@@ -105,6 +115,15 @@ export interface EnvConfig {
   TURN_SECRET?: string | undefined;
   TURN_TTL_SECONDS: number;
   METRICS_TOKEN?: string | undefined;
+  DEMO_MODE: boolean;
+  DEMO_HOST_PASSWORD?: string | undefined;
+  DEMO_MODERATOR_PASSWORD?: string | undefined;
+  DEMO_GUEST_PASSWORD?: string | undefined;
+  MAX_ROOMS_PER_USER: number;
+  MAX_TOTAL_VISITOR_ROOMS: number;
+  VISITOR_ROOM_TTL_SECONDS: number;
+  ROOM_CREATE_RATE_LIMIT_PER_MINUTE: number;
+  ROOM_CLEANUP_INTERVAL_MS: number;
 }
 
 /**
@@ -133,8 +152,39 @@ export function validateEnv(rawEnv: Record<string, unknown>): EnvConfig {
     );
   }
 
+  if (parsed.data.NODE_ENV === 'production') {
+    assertProductionDemoCredentialsSafe(parsed.data);
+  }
+
   return {
     ...parsed.data,
     COOKIE_SECURE: cookieSecureParsed.data,
   };
+}
+
+/**
+ * Refuses to boot production with the local-only demo credentials. Demo mode in
+ * production is only allowed when DEMO_MODE is enabled and every demo password
+ * is supplied through an environment variable with a non-default value.
+ */
+function assertProductionDemoCredentialsSafe(data: {
+  DEMO_MODE: boolean;
+  DEMO_HOST_PASSWORD?: string | undefined;
+  DEMO_MODERATOR_PASSWORD?: string | undefined;
+  DEMO_GUEST_PASSWORD?: string | undefined;
+}): void {
+  if (!data.DEMO_MODE) {
+    return;
+  }
+
+  const unsafeKeys: DemoPasswordEnvKey[] = DEMO_ACCOUNTS.filter((account) => {
+    const value = data[account.passwordEnvKey];
+    return typeof value !== 'string' || value.length === 0 || value === account.defaultPassword;
+  }).map((account) => account.passwordEnvKey);
+
+  if (unsafeKeys.length > 0) {
+    throw new Error(
+      `Invalid environment configuration: DEMO_MODE is enabled in production but ${unsafeKeys.join(', ')} must be set to non-default secrets from the environment (refusing to boot with local demo defaults)`,
+    );
+  }
 }

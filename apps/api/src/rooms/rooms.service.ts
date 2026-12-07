@@ -2,11 +2,17 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type {
   RoomInviteResponse,
   RoomJoinInfo,
@@ -19,6 +25,8 @@ import { randomBytes } from 'node:crypto';
 import type { AuthenticatedUser } from '../auth/auth.constants';
 import { InviteTokenService } from '../auth/invite-token.service';
 import { hashSecret, verifySecret } from '../common/password.util';
+import { RateLimitService } from '../common/rate-limit.service';
+import type { EnvConfig } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { SignalingGateway } from '../signaling/signaling.gateway';
 import type { CreateInviteDto } from './dto/create-invite.dto';
@@ -26,18 +34,98 @@ import type { CreateRoomDto } from './dto/create-room.dto';
 import type { JoinRoomDto } from './dto/join-room.dto';
 
 @Injectable()
-export class RoomsService {
+export class RoomsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RoomsService.name);
+  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly inviteTokenService: InviteTokenService,
+    private readonly configService: ConfigService<EnvConfig, true>,
+    private readonly rateLimitService: RateLimitService,
     @Optional() private readonly signalingGateway?: SignalingGateway,
   ) {}
 
+  onModuleInit() {
+    const intervalMs = this.configService.get('ROOM_CLEANUP_INTERVAL_MS', { infer: true });
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpiredRooms().catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Expired room cleanup failed: ${message}`);
+      });
+    }, intervalMs);
+  }
+
+  onModuleDestroy() {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
+
+  /**
+   * Closes visitor-created rooms whose TTL has expired. Seeded rooms are never
+   * closed here. Any peers still in the room are evicted through the signaling
+   * gateway (which emits `room-closed`).
+   */
+  async cleanupExpiredRooms(): Promise<{ closed: number }> {
+    const now = new Date();
+    const expired = await this.prisma.room.findMany({
+      where: { status: 'OPEN', isSeeded: false, expiresAt: { lte: now } },
+    });
+
+    if (expired.length === 0) {
+      return { closed: 0 };
+    }
+
+    const closedAt = new Date();
+    const closed = await this.prisma.room.updateMany({
+      where: {
+        id: { in: expired.map((r) => r.id) },
+        status: 'OPEN',
+      },
+      data: { status: 'CLOSED', closedAt },
+    });
+
+    for (const room of expired) {
+      await this.signalingGateway?.evictRoomOnClose(room.slug, closedAt.toISOString());
+    }
+
+    this.logger.log(
+      `Closed ${String(closed.count)} expired visitor room(s): ${expired
+        .map((r) => r.slug)
+        .join(', ')}`,
+    );
+    return { closed: closed.count };
+  }
+
   async createRoom(user: AuthenticatedUser, dto: CreateRoomDto): Promise<RoomSummary> {
+    this.assertWithinRateLimit(user.id);
+
+    const maxRoomsPerUser = this.configService.get('MAX_ROOMS_PER_USER', { infer: true });
+    const ownedRooms = await this.prisma.room.count({
+      where: { hostId: user.id, status: 'OPEN' },
+    });
+    if (ownedRooms >= maxRoomsPerUser) {
+      throw new ForbiddenException(
+        `You have reached the limit of ${String(maxRoomsPerUser)} active rooms. Close an existing room before creating a new one.`,
+      );
+    }
+
+    const maxVisitorRooms = this.configService.get('MAX_TOTAL_VISITOR_ROOMS', { infer: true });
+    const visitorRooms = await this.prisma.room.count({
+      where: { isSeeded: false, status: 'OPEN' },
+    });
+    if (visitorRooms >= maxVisitorRooms) {
+      throw new ForbiddenException(
+        'The demo has reached its room limit right now. Please try again later once some rooms expire.',
+      );
+    }
+
     const passcodeHash = dto.passcode ? await hashSecret(dto.passcode) : null;
     const slug = this.generateSlug();
-    const expiresAt =
-      dto.expiresInSeconds !== undefined ? new Date(Date.now() + dto.expiresInSeconds * 1000) : null;
+    const ttlSeconds = this.configService.get('VISITOR_ROOM_TTL_SECONDS', { infer: true });
+    const expiresAt = new Date(Date.now() + (dto.expiresInSeconds ?? ttlSeconds) * 1000);
 
     const room = await this.prisma.room.create({
       data: {
@@ -71,6 +159,7 @@ export class RoomsService {
       role: 'HOST',
       hostId: room.hostId,
       hostDisplayName: room.host.displayName,
+      isSeeded: room.isSeeded,
       createdAt: room.createdAt.toISOString(),
       closedAt: room.closedAt ? room.closedAt.toISOString() : null,
       expiresAt: room.expiresAt ? room.expiresAt.toISOString() : null,
@@ -104,6 +193,7 @@ export class RoomsService {
         role,
         hostId: room.hostId,
         hostDisplayName: room.host.displayName,
+        isSeeded: room.isSeeded,
         createdAt: room.createdAt.toISOString(),
         closedAt: room.closedAt ? room.closedAt.toISOString() : null,
         expiresAt: room.expiresAt ? room.expiresAt.toISOString() : null,
@@ -302,6 +392,12 @@ export class RoomsService {
       throw new NotFoundException('Room not found');
     }
 
+    if (room.isSeeded) {
+      throw new ForbiddenException(
+        'This is a protected demo room and cannot be closed, deleted, or modified.',
+      );
+    }
+
     if (room.hostId !== hostUser.id) {
       throw new ForbiddenException('Only the room host can close this room');
     }
@@ -330,10 +426,26 @@ export class RoomsService {
       role: 'HOST',
       hostId: updated.hostId,
       hostDisplayName: updated.host.displayName,
+      isSeeded: updated.isSeeded,
       createdAt: updated.createdAt.toISOString(),
       closedAt: updated.closedAt ? updated.closedAt.toISOString() : null,
       expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
     };
+  }
+
+  private assertWithinRateLimit(userId: string): void {
+    const limit = this.configService.get('ROOM_CREATE_RATE_LIMIT_PER_MINUTE', { infer: true });
+    const decision = this.rateLimitService.consume(`room-create:${userId}`, limit, 60000);
+    if (!decision.allowed) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: 'Too Many Requests',
+          message: `You are creating rooms too quickly. Try again in ${String(decision.retryAfterSeconds)}s.`,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 
   private isRoomExpired(room: { status: RoomStatus; expiresAt: Date | null }): boolean {
