@@ -381,6 +381,7 @@ describe('useRoomCall resilience & relay fallback', () => {
         peers: [selfPeer],
         locked: false,
         chatHistory: [],
+        permissions: { chat: 'EVERYONE', screenShare: 'EVERYONE' },
       });
     });
 

@@ -19,6 +19,11 @@ enum RoomRole {
   PARTICIPANT
 }
 
+enum RoomPermission {
+  EVERYONE
+  STAFF
+}
+
 model SystemMetadata {
   key       String   @id
   value     String
@@ -28,15 +33,15 @@ model SystemMetadata {
 }
 
 model User {
-  id           String         @id @default(uuid())
-  email        String         @unique
-  displayName  String
-  passwordHash String
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  id            String         @id @default(uuid())
+  email         String         @unique
+  displayName   String
+  passwordHash  String
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
   refreshTokens RefreshToken[]
-  hostedRooms  Room[]         @relation("HostedRooms")
-  memberships  RoomMember[]
+  hostedRooms   Room[]         @relation("HostedRooms")
+  memberships   RoomMember[]
 
   @@map("users")
 }
@@ -60,20 +65,37 @@ model RefreshToken {
 }
 
 model Room {
-  id                 String       @id @default(uuid())
-  slug               String       @unique
-  title              String
-  hostId             String
-  status             RoomStatus   @default(OPEN)
-  passcodeHash       String?
-  waitingRoomEnabled Boolean      @default(false)
-  createdAt          DateTime     @default(now())
-  closedAt           DateTime?
-  host               User         @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
-  members            RoomMember[]
+  id                    String         @id @default(uuid())
+  slug                  String         @unique
+  title                 String
+  hostId                String
+  status                RoomStatus     @default(OPEN)
+  passcodeHash          String?
+  waitingRoomEnabled    Boolean        @default(false)
+  chatPermission        RoomPermission @default(EVERYONE)
+  screenSharePermission RoomPermission @default(EVERYONE)
+  createdAt             DateTime       @default(now())
+  closedAt              DateTime?
+  host                  User           @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
+  members               RoomMember[]
+  blocks                RoomBlock[]
 
   @@index([hostId])
   @@map("rooms")
+}
+
+model RoomBlock {
+  id        String   @id @default(uuid())
+  roomId    String
+  userId    String?
+  inviteJti String?
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+  @@unique([roomId, inviteJti])
+  @@index([roomId])
+  @@map("room_blocks")
 }
 
 model RoomMember {

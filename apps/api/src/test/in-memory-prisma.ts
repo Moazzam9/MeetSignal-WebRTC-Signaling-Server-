@@ -31,8 +31,18 @@ interface StoredRoom {
   status: 'OPEN' | 'CLOSED';
   passcodeHash: string | null;
   waitingRoomEnabled: boolean;
+  chatPermission: 'EVERYONE' | 'STAFF';
+  screenSharePermission: 'EVERYONE' | 'STAFF';
   createdAt: Date;
   closedAt: Date | null;
+}
+
+interface StoredRoomBlock {
+  id: string;
+  roomId: string;
+  userId: string | null;
+  inviteJti: string | null;
+  createdAt: Date;
 }
 
 interface StoredMember {
@@ -48,6 +58,7 @@ export function createInMemoryPrisma(): PrismaService {
   const refreshTokens: StoredRefreshToken[] = [];
   const rooms: StoredRoom[] = [];
   const members: StoredMember[] = [];
+  const roomBlocks: StoredRoomBlock[] = [];
 
   const prisma = {
     ping: () => Promise.resolve({ status: 'up' as const, latencyMs: 1 }),
@@ -152,6 +163,8 @@ export function createInMemoryPrisma(): PrismaService {
           hostId: string;
           passcodeHash: string | null;
           waitingRoomEnabled?: boolean;
+          chatPermission?: 'EVERYONE' | 'STAFF';
+          screenSharePermission?: 'EVERYONE' | 'STAFF';
           members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
         };
       }) => {
@@ -164,6 +177,8 @@ export function createInMemoryPrisma(): PrismaService {
           status: 'OPEN',
           passcodeHash: data.passcodeHash,
           waitingRoomEnabled: data.waitingRoomEnabled === true,
+          chatPermission: data.chatPermission ?? 'EVERYONE',
+          screenSharePermission: data.screenSharePermission ?? 'EVERYONE',
           createdAt: now,
           closedAt: null,
         };
@@ -250,6 +265,54 @@ export function createInMemoryPrisma(): PrismaService {
           joinedAt: new Date(),
         };
         members.push(created);
+        return Promise.resolve(created);
+      },
+    },
+    roomBlock: {
+      findMany: ({
+        where,
+      }: {
+        where: { roomId: string };
+        select?: { userId?: boolean; inviteJti?: boolean };
+      }) => {
+        const found = roomBlocks
+          .filter((b) => b.roomId === where.roomId)
+          .map((b) => ({ userId: b.userId, inviteJti: b.inviteJti }));
+        return Promise.resolve(found);
+      },
+      upsert: ({
+        where,
+        create,
+      }: {
+        where: { roomId_userId?: { roomId: string; userId: string }; roomId_inviteJti?: { roomId: string; inviteJti: string } };
+        update?: Record<string, never>;
+        create: { roomId: string; userId?: string; inviteJti?: string };
+      }) => {
+        const existing = roomBlocks.find((b) => {
+          if (where.roomId_userId) {
+            return (
+              b.roomId === where.roomId_userId.roomId && b.userId === where.roomId_userId.userId
+            );
+          }
+          if (where.roomId_inviteJti) {
+            return (
+              b.roomId === where.roomId_inviteJti.roomId &&
+              b.inviteJti === where.roomId_inviteJti.inviteJti
+            );
+          }
+          return false;
+        });
+        if (existing) {
+          return Promise.resolve(existing);
+        }
+        const created: StoredRoomBlock = {
+          id: randomUUID(),
+          roomId: create.roomId,
+          userId: create.userId ?? null,
+          inviteJti: create.inviteJti ?? null,
+          createdAt: new Date(),
+        };
+        roomBlocks.push(created);
         return Promise.resolve(created);
       },
     },

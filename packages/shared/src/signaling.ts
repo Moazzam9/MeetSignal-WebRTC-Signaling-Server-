@@ -1,4 +1,4 @@
-import type { AssignableRoomRole, RoomRole } from './rooms.js';
+import type { AssignableRoomRole, RoomPermission, RoomPermissions, RoomRole } from './rooms.js';
 
 export const SIGNALING_PROTOCOL_VERSION = 1 as const;
 export const MAX_ROOM_PARTICIPANTS = 4 as const;
@@ -31,6 +31,11 @@ export type SignalingEventName =
   | 'set-waiting-room'
   | 'set-role'
   | 'role-changed'
+  | 'mute-request'
+  | 'mute-response'
+  | 'set-permissions'
+  | 'permissions-changed'
+  | 'screen-share'
   | 'error';
 
 export type SignalingErrorCode =
@@ -86,6 +91,7 @@ export interface JoinAckPayload {
   waitingRoomEnabled?: boolean;
   waitingPeers?: PeerInfo[];
   chatHistory?: ChatHistoryMessage[];
+  permissions?: RoomPermissions;
   error?: {
     code: SignalingErrorCode;
     message: string;
@@ -247,6 +253,7 @@ export interface AdmittedEventPayload {
   peers: PeerInfo[];
   locked: boolean;
   chatHistory: ChatHistoryMessage[];
+  permissions: RoomPermissions;
 }
 
 export interface DeniedEventPayload {
@@ -275,4 +282,41 @@ export interface SignalingErrorEventPayload {
   code: SignalingErrorCode;
   message: string;
   event?: SignalingEventName;
+}
+
+export interface MuteRequestEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  byPeerId: string;
+  byName: string;
+}
+
+export interface MuteResponseEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  accepted: boolean;
+}
+
+export interface SetPermissionsEventPayload {
+  v: 1;
+  roomSlug: string;
+  chat: RoomPermission;
+  screenShare: RoomPermission;
+}
+
+export interface PermissionsChangedEventPayload {
+  v: 1;
+  roomSlug: string;
+  chat: RoomPermission;
+  screenShare: RoomPermission;
+  byPeerId: string;
+}
+
+export interface ScreenShareEventPayload {
+  v: 1;
+  roomSlug: string;
+  peerId: string;
+  sharing: boolean;
 }

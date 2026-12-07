@@ -38,6 +38,9 @@ export function RoomPage() {
     sendChatMessage,
     kickPeer,
     setRole,
+    requestMute,
+    respondToMute,
+    setPermissions,
     toggleLock,
     admitPeer,
     denyPeer,
@@ -293,6 +296,9 @@ export function RoomPage() {
         }}
         onKickPeer={kickPeer}
         onSetRole={setRole}
+        onRequestMute={requestMute}
+        onRespondToMute={respondToMute}
+        onSetPermissions={setPermissions}
         onToggleLock={toggleLock}
         onAdmitPeer={admitPeer}
         onDenyPeer={denyPeer}

@@ -5,6 +5,8 @@ import type {
   ChatHistoryMessage,
   ClientWebRtcErrorKind,
   PeerInfo,
+  RoomPermission,
+  RoomPermissions,
 } from '@meetsignal/shared';
 import { fetchIceServers, reportWebRtcTelemetry } from '../lib/rtc-api';
 import {
@@ -42,6 +44,9 @@ export interface RoomCallState {
   locked: boolean;
   waitingRoomEnabled: boolean;
   waitingPeers: PeerInfo[];
+  permissions: RoomPermissions;
+  muteRequest: { byPeerId: string; byName: string } | null;
+  remoteScreenSharing: Record<string, boolean>;
   audioMuted: boolean;
   videoMuted: boolean;
   screenSharing: boolean;
@@ -101,6 +106,9 @@ export function useRoomCall(roomSlug: string) {
     locked: false,
     waitingRoomEnabled: false,
     waitingPeers: [],
+    permissions: { chat: 'EVERYONE', screenShare: 'EVERYONE' },
+    muteRequest: null,
+    remoteScreenSharing: {},
     audioMuted: false,
     videoMuted: false,
     screenSharing: false,
@@ -221,6 +229,7 @@ export function useRoomCall(roomSlug: string) {
           peers: [],
           waitingPeers: [],
           waitingRoomEnabled: true,
+          permissions: ack.permissions ?? prev.permissions,
           callError: null,
         }));
         return;
@@ -247,6 +256,7 @@ export function useRoomCall(roomSlug: string) {
           Object.entries(prev.remoteStreams).filter(([id]) => activeIds.has(id)),
         ),
         locked: ack.locked ?? prev.locked,
+        permissions: ack.permissions ?? prev.permissions,
         chatMessages: mergeChatMessages(prev.chatMessages, ack.chatHistory ?? []),
         callError: null,
       }));
@@ -390,7 +400,10 @@ export function useRoomCall(roomSlug: string) {
       mesh.setLocalMedia(params.localStream, initialVideoTrack);
 
       const enterAdmittedSession = (
-        payload: Pick<AdmittedEventPayload, 'self' | 'peers' | 'locked' | 'chatHistory'> & {
+        payload: Pick<
+          AdmittedEventPayload,
+          'self' | 'peers' | 'locked' | 'chatHistory' | 'permissions'
+        > & {
           waitingPeers?: PeerInfo[];
           waitingRoomEnabled?: boolean;
         },
@@ -414,6 +427,7 @@ export function useRoomCall(roomSlug: string) {
           locked: payload.locked,
           waitingPeers: payload.waitingPeers ?? [],
           waitingRoomEnabled: payload.waitingRoomEnabled ?? prev.waitingRoomEnabled,
+          permissions: payload.permissions,
           callError: null,
         }));
       };
@@ -440,6 +454,9 @@ export function useRoomCall(roomSlug: string) {
               ),
               remoteMediaStates: Object.fromEntries(
                 Object.entries(prev.remoteMediaStates).filter(([id]) => id !== payload.peerId),
+              ),
+              remoteScreenSharing: Object.fromEntries(
+                Object.entries(prev.remoteScreenSharing).filter(([id]) => id !== payload.peerId),
               ),
             }));
           },
@@ -522,6 +539,29 @@ export function useRoomCall(roomSlug: string) {
                 prev.selfPeer !== null && prev.selfPeer.peerId === payload.peerId
                   ? { ...prev.selfPeer, role: payload.role }
                   : prev.selfPeer,
+            }));
+          },
+          onPermissionsChanged: (payload) => {
+            setState((prev) => ({
+              ...prev,
+              permissions: { chat: payload.chat, screenShare: payload.screenShare },
+            }));
+          },
+          onScreenShare: (payload) => {
+            if (!payload.peerId) return;
+            setState((prev) => ({
+              ...prev,
+              remoteScreenSharing: {
+                ...prev.remoteScreenSharing,
+                [payload.peerId]: payload.sharing,
+              },
+            }));
+          },
+          onMuteRequest: (payload) => {
+            if (phaseRef.current !== 'in-call') return;
+            setState((prev) => ({
+              ...prev,
+              muteRequest: { byPeerId: payload.byPeerId, byName: payload.byName },
             }));
           },
           onKick: (payload) => {
@@ -613,6 +653,7 @@ export function useRoomCall(roomSlug: string) {
             locked: ack.locked ?? false,
             waitingRoomEnabled: true,
             waitingPeers: [],
+            permissions: ack.permissions ?? prev.permissions,
             callError: null,
           }));
           return;
@@ -625,6 +666,7 @@ export function useRoomCall(roomSlug: string) {
           chatHistory: ack.chatHistory ?? [],
           waitingPeers: ack.waitingPeers ?? [],
           waitingRoomEnabled: ack.waitingRoomEnabled ?? false,
+          permissions: ack.permissions ?? { chat: 'EVERYONE', screenShare: 'EVERYONE' },
         });
       } catch (error: unknown) {
         cleanupResources();
@@ -718,8 +760,15 @@ export function useRoomCall(roomSlug: string) {
     screenStreamRef.current = null;
     const camTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
     await meshRef.current?.replaceVideoTrack(camTrack);
+    if (signalingRef.current?.isConnected()) {
+      try {
+        signalingRef.current.reportScreenShare(roomSlug, false);
+      } catch {
+        // Ignore transient signaling errors while stopping screen share
+      }
+    }
     setState((prev) => ({ ...prev, screenSharing: false, screenStream: null }));
-  }, []);
+  }, [roomSlug]);
 
   const toggleScreenShare = useCallback(async () => {
     if (screenStreamRef.current) {
@@ -741,6 +790,13 @@ export function useRoomCall(roomSlug: string) {
       };
 
       await meshRef.current?.replaceVideoTrack(screenTrack);
+      if (signalingRef.current?.isConnected()) {
+        try {
+          signalingRef.current.reportScreenShare(roomSlug, true);
+        } catch {
+          // Ignore transient signaling errors while starting screen share
+        }
+      }
       setState((prev) => ({
         ...prev,
         screenSharing: true,
@@ -752,7 +808,7 @@ export function useRoomCall(roomSlug: string) {
         error instanceof Error ? error.message : 'Screen sharing permission was declined';
       setState((prev) => ({ ...prev, callError: message }));
     }
-  }, [stopScreenShare]);
+  }, [roomSlug, stopScreenShare]);
 
   const sendChatMessage = useCallback(
     (text: string): boolean => {
@@ -799,6 +855,50 @@ export function useRoomCall(roomSlug: string) {
   const setRole = useCallback(
     async (targetPeerId: string, role: AssignableRoomRole) => {
       await signalingRef.current?.setRole(roomSlug, targetPeerId, role);
+    },
+    [roomSlug],
+  );
+
+  const requestMute = useCallback(
+    async (targetPeerId: string) => {
+      await signalingRef.current?.requestMute(roomSlug, targetPeerId);
+    },
+    [roomSlug],
+  );
+
+  const respondToMute = useCallback(
+    async (accepted: boolean) => {
+      setState((prev) => ({ ...prev, muteRequest: null }));
+      if (accepted) {
+        setState((prev) => {
+          if (prev.audioMuted) return prev;
+          for (const track of localStreamRef.current?.getAudioTracks() ?? []) {
+            track.enabled = false;
+          }
+          try {
+            signalingRef.current?.sendMuteState(roomSlug, true, prev.videoMuted);
+          } catch {
+            // Ignore if temporarily disconnected
+          }
+          return {
+            ...prev,
+            audioMuted: true,
+            selfPeer: prev.selfPeer ? { ...prev.selfPeer, audioMuted: true } : prev.selfPeer,
+          };
+        });
+      }
+      try {
+        await signalingRef.current?.respondToMute(roomSlug, accepted);
+      } catch {
+        // Ignore if temporarily disconnected
+      }
+    },
+    [roomSlug],
+  );
+
+  const setPermissions = useCallback(
+    async (chat: RoomPermission, screenShare: RoomPermission) => {
+      await signalingRef.current?.setPermissions(roomSlug, chat, screenShare);
     },
     [roomSlug],
   );
@@ -917,6 +1017,9 @@ export function useRoomCall(roomSlug: string) {
     sendChatMessage,
     kickPeer,
     setRole,
+    requestMute,
+    respondToMute,
+    setPermissions,
     toggleLock,
     admitPeer,
     denyPeer,

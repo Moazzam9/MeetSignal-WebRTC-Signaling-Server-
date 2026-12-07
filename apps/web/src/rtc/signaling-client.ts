@@ -13,12 +13,17 @@ import {
   type JoinAckPayload,
   type KickEventPayload,
   type LockEventPayload,
+  type MuteRequestEventPayload,
+  type MuteResponseEventPayload,
   type MuteStateEventPayload,
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type PermissionsChangedEventPayload,
   type RoleChangedEventPayload,
   type RoomClosedEventPayload,
+  type RoomPermission,
+  type ScreenShareEventPayload,
   type SignalingErrorEventPayload,
   type WaitingUpdatedEventPayload,
 } from '@meetsignal/shared';
@@ -43,6 +48,10 @@ export interface SignalingHandlers {
   onAdmitted?: (payload: AdmittedEventPayload) => void;
   onDenied?: (payload: DeniedEventPayload) => void;
   onRoleChanged?: (payload: RoleChangedEventPayload) => void;
+  onMuteRequest?: (payload: MuteRequestEventPayload) => void;
+  onMuteResponse?: (payload: MuteResponseEventPayload) => void;
+  onPermissionsChanged?: (payload: PermissionsChangedEventPayload) => void;
+  onScreenShare?: (payload: ScreenShareEventPayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
   onReconnecting?: (attempt: number) => void;
@@ -174,6 +183,18 @@ export class SignalingClient {
       });
       socket.on('role-changed', (payload: RoleChangedEventPayload) => {
         handlers.onRoleChanged?.(payload);
+      });
+      socket.on('mute-request', (payload: MuteRequestEventPayload) => {
+        handlers.onMuteRequest?.(payload);
+      });
+      socket.on('mute-response', (payload: MuteResponseEventPayload) => {
+        handlers.onMuteResponse?.(payload);
+      });
+      socket.on('permissions-changed', (payload: PermissionsChangedEventPayload) => {
+        handlers.onPermissionsChanged?.(payload);
+      });
+      socket.on('screen-share', (payload: ScreenShareEventPayload) => {
+        handlers.onScreenShare?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
         if (payload.code === 'DUPLICATE_SESSION') {
@@ -360,6 +381,47 @@ export class SignalingClient {
       roomSlug,
       targetPeerId,
       role,
+    });
+  }
+
+  async requestMute(roomSlug: string, targetPeerId: string): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('mute-request', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      targetPeerId,
+    });
+  }
+
+  async respondToMute(roomSlug: string, accepted: boolean): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('mute-response', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      accepted,
+    });
+  }
+
+  async setPermissions(
+    roomSlug: string,
+    chat: RoomPermission,
+    screenShare: RoomPermission,
+  ): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('set-permissions', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      chat,
+      screenShare,
+    });
+  }
+
+  reportScreenShare(roomSlug: string, sharing: boolean): void {
+    const socket = this.requireSocket();
+    socket.emit('screen-share', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      sharing,
     });
   }
 

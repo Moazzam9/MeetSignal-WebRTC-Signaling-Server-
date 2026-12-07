@@ -4,6 +4,13 @@ export type RoomRole = 'HOST' | 'MODERATOR' | 'PARTICIPANT';
 
 export type AssignableRoomRole = 'MODERATOR' | 'PARTICIPANT';
 
+export type RoomPermission = 'EVERYONE' | 'STAFF';
+
+export interface RoomPermissions {
+  chat: RoomPermission;
+  screenShare: RoomPermission;
+}
+
 export interface RoomSummary {
   id: string;
   slug: string;

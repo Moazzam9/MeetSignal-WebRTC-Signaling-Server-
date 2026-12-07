@@ -154,6 +154,41 @@ export const setRoleEventSchema = z
   })
   .strict();
 
+const roomPermissionSchema = z.enum(['EVERYONE', 'STAFF']);
+
+export const muteRequestEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    targetPeerId: peerIdSchema,
+  })
+  .strict();
+
+export const muteResponseEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    accepted: z.boolean(),
+  })
+  .strict();
+
+export const setPermissionsEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    chat: roomPermissionSchema,
+    screenShare: roomPermissionSchema,
+  })
+  .strict();
+
+export const screenShareEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    sharing: z.boolean(),
+  })
+  .strict();
+
 export type ValidationResult<T> =
   { ok: true; data: T } | { ok: false; code: SignalingErrorCode; message: string };
 

@@ -9,6 +9,8 @@ import {
   ROOM_CHAT_HISTORY_LIMIT,
   type PeerInfo,
   type PeerLeaveReason,
+  type RoomPermission,
+  type RoomPermissions,
   type RoomRole,
   type SignalingErrorCode,
 } from '@meetsignal/shared';
@@ -62,7 +64,10 @@ interface RoomRuntime {
   hostId: string;
   locked: boolean;
   waitingRoomEnabled: boolean;
-  kickedKeys: Set<string>;
+  chatPermission: RoomPermission;
+  screenSharePermission: RoomPermission;
+  blockedKeys: Set<string>;
+  blocksLoaded: boolean;
   peersByPeerId: Map<string, PeerSessionMachine>;
   peerIdByParticipantKey: Map<string, string>;
   waitingByPeerId: Map<string, WaitingPeer>;
@@ -80,6 +85,7 @@ export interface JoinRoomResult {
   waitingRoomEnabled: boolean;
   waitingPeers: PeerInfo[];
   chatHistory: ChatHistoryMessage[];
+  permissions: RoomPermissions;
   supersededSocketId?: string;
 }
 
@@ -124,6 +130,27 @@ export interface SetRoleResult {
   targetPeerId: string;
   targetSocketId: string;
   role: AssignableRoomRole;
+  byPeerId: string;
+}
+
+export interface MuteRequestResult {
+  roomSlug: string;
+  targetPeerId: string;
+  targetSocketId: string;
+  byPeerId: string;
+  byName: string;
+}
+
+export interface MuteResponseResult {
+  roomSlug: string;
+  targetPeerId: string;
+  accepted: boolean;
+}
+
+export interface SetPermissionsResult {
+  roomSlug: string;
+  chat: RoomPermission;
+  screenShare: RoomPermission;
   byPeerId: string;
 }
 
@@ -237,6 +264,8 @@ export class SignalingService implements OnModuleInit {
         status: true,
         passcodeHash: true,
         waitingRoomEnabled: true,
+        chatPermission: true,
+        screenSharePermission: true,
       },
     });
 
@@ -264,9 +293,12 @@ export class SignalingService implements OnModuleInit {
 
     const room = this.getOrCreateRoomRuntime(dbRoom);
     room.waitingRoomEnabled = dbRoom.waitingRoomEnabled;
+    room.chatPermission = dbRoom.chatPermission ?? 'EVERYONE';
+    room.screenSharePermission = dbRoom.screenSharePermission ?? 'EVERYONE';
+    await this.ensureBlocksLoaded(room);
     const participantKey = this.computeParticipantKey(identity);
 
-    if (room.kickedKeys.has(participantKey)) {
+    if (this.isIdentityBlocked(room, identity)) {
       throw new SignalingDomainError('KICKED', 'You have been removed from this room');
     }
 
@@ -317,6 +349,7 @@ export class SignalingService implements OnModuleInit {
         waitingRoomEnabled: room.waitingRoomEnabled,
         waitingPeers: [],
         chatHistory: [],
+        permissions: this.roomPermissions(room),
         ...(previousSocketId !== socketId ? { supersededSocketId: previousSocketId } : {}),
       };
     }
@@ -338,6 +371,7 @@ export class SignalingService implements OnModuleInit {
         waitingRoomEnabled: true,
         waitingPeers: [],
         chatHistory: [],
+        permissions: this.roomPermissions(room),
       };
     }
 
@@ -366,6 +400,12 @@ export class SignalingService implements OnModuleInit {
     const room = this.rooms.get(roomSlug);
     if (!room) {
       throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    if (room.chatPermission === 'STAFF' && !this.isStaffRole(peer.role)) {
+      throw new SignalingDomainError(
+        'FORBIDDEN',
+        'Only the host and moderators can send chat messages',
+      );
     }
 
     const id = messageId && messageId.trim().length > 0 ? messageId.trim() : randomUUID();
@@ -464,7 +504,11 @@ export class SignalingService implements OnModuleInit {
     };
   }
 
-  kickPeer(socketId: string, roomSlug: string, targetPeerId: string): KickPeerResult {
+  async kickPeer(
+    socketId: string,
+    roomSlug: string,
+    targetPeerId: string,
+  ): Promise<KickPeerResult> {
     const actor = this.assertStaffPeer(socketId, roomSlug);
     if (actor.peerId === targetPeerId) {
       throw new SignalingDomainError('INVALID_TARGET', 'You cannot remove yourself');
@@ -483,7 +527,10 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('FORBIDDEN', 'Moderators can only remove participants');
     }
 
-    room.kickedKeys.add(target.participantKey);
+    const blockKey = this.blockKeyFromParticipantKey(target.participantKey);
+    room.blockedKeys.add(blockKey);
+    await this.persistBlock(room.roomId, blockKey);
+
     const targetSocketId = target.socketId;
     target.markClosed();
     this.removePeerFromRoom(room, target);
@@ -535,6 +582,94 @@ export class SignalingService implements OnModuleInit {
       role,
       byPeerId: actor.peerId,
     };
+  }
+
+  requestMute(socketId: string, roomSlug: string, targetPeerId: string): MuteRequestResult {
+    const actor = this.assertStaffPeer(socketId, roomSlug);
+    if (actor.peerId === targetPeerId) {
+      throw new SignalingDomainError('INVALID_TARGET', 'You cannot request a mute from yourself');
+    }
+
+    const room = this.rooms.get(roomSlug);
+    const target = room?.peersByPeerId.get(targetPeerId);
+    if (!room || !target || target.state !== 'connected') {
+      throw new SignalingDomainError('INVALID_TARGET', 'Target peer is not connected in this room');
+    }
+    if (target.role === 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'The host cannot be asked to mute');
+    }
+    if (actor.role === 'MODERATOR' && target.role !== 'PARTICIPANT') {
+      throw new SignalingDomainError('FORBIDDEN', 'Moderators can only request mutes from participants');
+    }
+
+    return {
+      roomSlug: room.slug,
+      targetPeerId: target.peerId,
+      targetSocketId: target.socketId,
+      byPeerId: actor.peerId,
+      byName: actor.displayName,
+    };
+  }
+
+  respondToMute(socketId: string, roomSlug: string, accepted: boolean): MuteResponseResult {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    return { roomSlug: room.slug, targetPeerId: peer.peerId, accepted };
+  }
+
+  async setRoomPermissions(
+    socketId: string,
+    roomSlug: string,
+    chat: RoomPermission,
+    screenShare: RoomPermission,
+  ): Promise<SetPermissionsResult> {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    if (peer.role !== 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'Only the host can change room permissions');
+    }
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+
+    room.chatPermission = chat;
+    room.screenSharePermission = screenShare;
+    await this.prisma.room.update({
+      where: { id: room.roomId },
+      data: { chatPermission: chat, screenSharePermission: screenShare },
+    });
+
+    return { roomSlug: room.slug, chat, screenShare, byPeerId: peer.peerId };
+  }
+
+  getRoomPermissions(roomSlug: string): RoomPermissions {
+    const room = this.rooms.get(roomSlug);
+    return {
+      chat: room?.chatPermission ?? 'EVERYONE',
+      screenShare: room?.screenSharePermission ?? 'EVERYONE',
+    };
+  }
+
+  setScreenShareState(
+    socketId: string,
+    roomSlug: string,
+    sharing: boolean,
+  ): { roomSlug: string; peerId: string; sharing: boolean } {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    if (room.screenSharePermission === 'STAFF' && !this.isStaffRole(peer.role)) {
+      throw new SignalingDomainError(
+        'FORBIDDEN',
+        'Only the host and moderators can share their screen',
+      );
+    }
+    return { roomSlug: room.slug, peerId: peer.peerId, sharing };
   }
 
   leaveRoom(socketId: string, roomSlug: string): LeaveRoomResult {
@@ -842,6 +977,8 @@ export class SignalingService implements OnModuleInit {
     slug: string;
     hostId: string;
     waitingRoomEnabled?: boolean;
+    chatPermission?: RoomPermission;
+    screenSharePermission?: RoomPermission;
   }): RoomRuntime {
     const existing = this.rooms.get(dbRoom.slug);
     if (existing) {
@@ -854,7 +991,10 @@ export class SignalingService implements OnModuleInit {
       hostId: dbRoom.hostId,
       locked: false,
       waitingRoomEnabled: dbRoom.waitingRoomEnabled === true,
-      kickedKeys: new Set(),
+      chatPermission: dbRoom.chatPermission ?? 'EVERYONE',
+      screenSharePermission: dbRoom.screenSharePermission ?? 'EVERYONE',
+      blockedKeys: new Set(),
+      blocksLoaded: false,
       peersByPeerId: new Map(),
       peerIdByParticipantKey: new Map(),
       waitingByPeerId: new Map(),
@@ -1008,6 +1148,7 @@ export class SignalingService implements OnModuleInit {
       waitingRoomEnabled: room.waitingRoomEnabled,
       waitingPeers: this.isStaffRole(peer.role) ? this.waitingPeerInfos(room) : [],
       chatHistory: [...room.chatHistory],
+      permissions: this.roomPermissions(room),
       ...(extras.supersededSocketId ? { supersededSocketId: extras.supersededSocketId } : {}),
     };
   }
@@ -1031,6 +1172,67 @@ export class SignalingService implements OnModuleInit {
 
   private userIdFromParticipantKey(participantKey: string): string | null {
     return participantKey.startsWith('user:') ? participantKey.slice('user:'.length) : null;
+  }
+
+  private roomPermissions(room: RoomRuntime): RoomPermissions {
+    return { chat: room.chatPermission, screenShare: room.screenSharePermission };
+  }
+
+  private blockKeysForIdentity(identity: HandshakeIdentity): string[] {
+    return identity.kind === 'user' ? [`user:${identity.userId}`] : [`jti:${identity.jti}`];
+  }
+
+  private isIdentityBlocked(room: RoomRuntime, identity: HandshakeIdentity): boolean {
+    return this.blockKeysForIdentity(identity).some((key) => room.blockedKeys.has(key));
+  }
+
+  private blockKeyFromParticipantKey(participantKey: string): string {
+    if (participantKey.startsWith('user:')) {
+      return participantKey;
+    }
+    const rest = participantKey.slice('guest:'.length);
+    const sep = rest.indexOf(':');
+    const jti = sep >= 0 ? rest.slice(0, sep) : rest;
+    return `jti:${jti}`;
+  }
+
+  private async ensureBlocksLoaded(room: RoomRuntime): Promise<void> {
+    if (room.blocksLoaded) {
+      return;
+    }
+    const blocks = await this.prisma.roomBlock.findMany({
+      where: { roomId: room.roomId },
+      select: { userId: true, inviteJti: true },
+    });
+    for (const block of blocks) {
+      if (block.userId) {
+        room.blockedKeys.add(`user:${block.userId}`);
+      }
+      if (block.inviteJti) {
+        room.blockedKeys.add(`jti:${block.inviteJti}`);
+      }
+    }
+    room.blocksLoaded = true;
+  }
+
+  private async persistBlock(roomId: string, blockKey: string): Promise<void> {
+    if (blockKey.startsWith('user:')) {
+      const userId = blockKey.slice('user:'.length);
+      await this.prisma.roomBlock.upsert({
+        where: { roomId_userId: { roomId, userId } },
+        update: {},
+        create: { roomId, userId },
+      });
+      return;
+    }
+    if (blockKey.startsWith('jti:')) {
+      const inviteJti = blockKey.slice('jti:'.length);
+      await this.prisma.roomBlock.upsert({
+        where: { roomId_inviteJti: { roomId, inviteJti } },
+        update: {},
+        create: { roomId, inviteJti },
+      });
+    }
   }
 
   private async persistRoomMembership(

@@ -21,12 +21,16 @@ import {
   type JoinAckPayload,
   type KickEventPayload,
   type LockEventPayload,
+  type MuteRequestEventPayload,
+  type MuteResponseEventPayload,
   type MuteStateEventPayload,
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type PermissionsChangedEventPayload,
   type RoleChangedEventPayload,
   type RoomClosedEventPayload,
+  type ScreenShareEventPayload,
   type SignalingErrorCode,
   type SignalingErrorEventPayload,
   type SignalingEventName,
@@ -48,9 +52,13 @@ import {
   kickEventSchema,
   leaveEventSchema,
   lockEventSchema,
+  muteRequestEventSchema,
+  muteResponseEventSchema,
   muteStateEventSchema,
   offerEventSchema,
   parseVersionedPayload,
+  screenShareEventSchema,
+  setPermissionsEventSchema,
   setRoleEventSchema,
   setWaitingRoomEventSchema,
 } from './signaling.schemas';
@@ -250,6 +258,7 @@ export class SignalingGateway
               waitingRoomEnabled: true,
               waitingPeers: [],
               chatHistory: [],
+              permissions: result.permissions,
             },
           };
         }
@@ -281,6 +290,7 @@ export class SignalingGateway
             waitingRoomEnabled: result.waitingRoomEnabled,
             waitingPeers: result.waitingPeers,
             chatHistory: result.chatHistory,
+            permissions: result.permissions,
           },
         };
       } catch (error: unknown) {
@@ -545,7 +555,7 @@ export class SignalingGateway
     }
 
     try {
-      const result = this.signalingService.kickPeer(
+      const result = await this.signalingService.kickPeer(
         client.id,
         parsed.data.roomSlug,
         parsed.data.targetPeerId,
@@ -797,6 +807,153 @@ export class SignalingGateway
     }
   }
 
+  @SubscribeMessage('mute-request')
+  handleMuteRequest(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'mute-request')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(muteRequestEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'mute-request');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.requestMute(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.targetPeerId,
+      );
+      const payload: MuteRequestEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        targetPeerId: result.targetPeerId,
+        byPeerId: result.byPeerId,
+        byName: result.byName,
+      };
+      this.server.to(result.targetSocketId).emit('mute-request', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'mute-request');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('mute-response')
+  handleMuteResponse(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'mute-response')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(muteResponseEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'mute-response');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.respondToMute(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.accepted,
+      );
+      const payload: MuteResponseEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        targetPeerId: result.targetPeerId,
+        accepted: result.accepted,
+      };
+      this.server.to(result.roomSlug).emit('mute-response', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'mute-response');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('set-permissions')
+  async handleSetPermissions(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'set-permissions')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(setPermissionsEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'set-permissions');
+      return { ok: false };
+    }
+
+    try {
+      const result = await this.signalingService.setRoomPermissions(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.chat,
+        parsed.data.screenShare,
+      );
+      const payload: PermissionsChangedEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        chat: result.chat,
+        screenShare: result.screenShare,
+        byPeerId: result.byPeerId,
+      };
+      this.server.to(result.roomSlug).emit('permissions-changed', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'set-permissions');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('screen-share')
+  handleScreenShare(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'screen-share')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(screenShareEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'screen-share');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.setScreenShareState(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.sharing,
+      );
+      const payload: ScreenShareEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        peerId: result.peerId,
+        sharing: result.sharing,
+      };
+      this.server.to(result.roomSlug).emit('screen-share', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'screen-share');
+      return { ok: false };
+    }
+  }
+
   private relayPeerEvent<T extends { v: number; roomSlug: string; targetPeerId: string }>(
     client: AuthenticatedSocket,
     eventName: SignalingEventName,
@@ -894,6 +1051,7 @@ export class SignalingGateway
         peers: result.admitted.peers,
         locked: result.admitted.locked,
         chatHistory: result.admitted.chatHistory,
+        permissions: result.admitted.permissions,
       };
       targetSocket.emit('admitted', admitted);
     }

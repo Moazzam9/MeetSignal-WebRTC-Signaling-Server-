@@ -23,7 +23,7 @@ import {
   WifiSlashIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import type { AssignableRoomRole, PeerInfo } from '@meetsignal/shared';
+import type { AssignableRoomRole, PeerInfo, RoomPermission } from '@meetsignal/shared';
 import type { RoomCallState } from '../state/use-room-call';
 import { CallDiagnosticsPanel } from './CallDiagnosticsPanel';
 import { VideoTile } from './VideoTile';
@@ -44,6 +44,9 @@ interface CallRoomViewProps {
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
   onSetRole?: (peerId: string, role: AssignableRoomRole) => Promise<void>;
+  onRequestMute?: (peerId: string) => Promise<void>;
+  onRespondToMute?: (accepted: boolean) => Promise<void>;
+  onSetPermissions?: (chat: RoomPermission, screenShare: RoomPermission) => Promise<void>;
   onToggleLock: () => Promise<void>;
   onAdmitPeer?: (peerId: string) => Promise<void>;
   onDenyPeer?: (peerId: string) => Promise<void>;
@@ -72,6 +75,9 @@ export function CallRoomView({
   onLeave,
   onKickPeer,
   onSetRole,
+  onRequestMute,
+  onRespondToMute,
+  onSetPermissions,
   onToggleLock,
   onAdmitPeer,
   onDenyPeer,
@@ -111,6 +117,8 @@ export function CallRoomView({
   const isHost = selfPeer.role === 'HOST';
   const isModerator = selfPeer.role === 'MODERATOR';
   const isStaff = isHost || isModerator;
+  const canChat = callState.permissions.chat === 'EVERYONE' || isStaff;
+  const canScreenShare = callState.permissions.screenShare === 'EVERYONE' || isStaff;
   const waitingCount = callState.waitingPeers.length;
   const totalPeers = 1 + callState.peers.length;
   const localDisplayedStream =
@@ -283,6 +291,45 @@ export function CallRoomView({
               aria-hidden="true"
             />
             <span>{callState.relayNotice}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {callState.muteRequest && onRespondToMute ? (
+        <div role="alert" className="mx-auto mt-3 flex w-full max-w-7xl items-center px-4 sm:px-6">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/50 bg-primary/10 px-4 py-2.5 text-sm text-foreground">
+            <div className="flex items-center gap-2.5">
+              <MicrophoneSlashIcon
+                size={18}
+                weight="bold"
+                className="shrink-0 text-secondary"
+                aria-hidden="true"
+              />
+              <span>
+                <span className="font-semibold">{callState.muteRequest.byName}</span> asked you to
+                mute your microphone.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void onRespondToMute(true);
+                }}
+                className="inline-flex min-h-[44px] items-center rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
+              >
+                Mute my mic
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void onRespondToMute(false);
+                }}
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-muted px-4 py-2 text-xs font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+              >
+                Keep talking
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -484,6 +531,14 @@ export function CallRoomView({
                   )}
                 </div>
 
+                {!canChat ? (
+                  <p
+                    role="status"
+                    className="border-t border-border bg-muted/60 px-4 py-2 text-xs text-muted-foreground"
+                  >
+                    The host has restricted chat to the host and moderators.
+                  </p>
+                ) : null}
                 <form
                   onSubmit={handleSendChat}
                   className="flex items-center gap-2 border-t border-border p-3"
@@ -498,14 +553,16 @@ export function CallRoomView({
                     onChange={(e) => {
                       setChatDraft(e.target.value);
                     }}
-                    placeholder="Send a P2P message..."
+                    placeholder={canChat ? 'Send a P2P message...' : 'Chat is staff-only'}
                     maxLength={1000}
-                    className="min-h-[44px] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    disabled={!canChat}
+                    className="min-h-[44px] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-60"
                   />
                   <button
                     type="submit"
                     aria-label="Send chat message"
-                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-accent px-3 text-on-accent transition-opacity duration-200 hover:opacity-90"
+                    disabled={!canChat}
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-accent px-3 text-on-accent transition-opacity duration-200 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <PaperPlaneRightIcon size={18} weight="bold" aria-hidden="true" />
                   </button>
@@ -588,6 +645,14 @@ export function CallRoomView({
                       !isSelf &&
                       p.role !== 'HOST' &&
                       (isHost || (isModerator && p.role === 'PARTICIPANT'));
+                    const canRequestMute =
+                      !isSelf &&
+                      p.role !== 'HOST' &&
+                      (isHost || (isModerator && p.role === 'PARTICIPANT')) &&
+                      Boolean(onRequestMute);
+                    const isSharingScreen = isSelf
+                      ? callState.screenSharing
+                      : Boolean(callState.remoteScreenSharing[p.peerId]);
                     return (
                       <li
                         key={p.peerId}
@@ -602,6 +667,13 @@ export function CallRoomView({
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5">
+                          {isSharingScreen ? (
+                            <DesktopIcon
+                              size={16}
+                              className="text-accent-text"
+                              aria-label="Sharing screen"
+                            />
+                          ) : null}
                           {p.audioMuted ? (
                             <MicrophoneSlashIcon
                               size={16}
@@ -629,6 +701,19 @@ export function CallRoomView({
                               <span>{p.role === 'MODERATOR' ? 'Demote' : 'Promote'}</span>
                             </button>
                           ) : null}
+                          {canRequestMute && onRequestMute ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onRequestMute(p.peerId);
+                              }}
+                              aria-label={`Ask ${p.displayName} to mute`}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-md border border-border bg-card px-3 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+                            >
+                              <MicrophoneSlashIcon size={14} aria-hidden="true" />
+                              <span>Ask to mute</span>
+                            </button>
+                          ) : null}
                           {canKick ? (
                             <button
                               type="button"
@@ -653,6 +738,51 @@ export function CallRoomView({
                     <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                       Host Controls
                     </p>
+                    {onSetPermissions ? (
+                      <div className="space-y-2 rounded-lg border border-border bg-muted/60 p-3">
+                        <p className="text-xs font-semibold text-muted-foreground">
+                          Participant permissions
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onSetPermissions(
+                              callState.permissions.chat === 'STAFF' ? 'EVERYONE' : 'STAFF',
+                              callState.permissions.screenShare,
+                            );
+                          }}
+                          aria-pressed={callState.permissions.chat === 'STAFF'}
+                          className="flex w-full min-h-[44px] items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <ChatCircleTextIcon size={16} aria-hidden="true" />
+                            <span>Chat</span>
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {callState.permissions.chat === 'STAFF' ? 'Staff only' : 'Everyone'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onSetPermissions(
+                              callState.permissions.chat,
+                              callState.permissions.screenShare === 'STAFF' ? 'EVERYONE' : 'STAFF',
+                            );
+                          }}
+                          aria-pressed={callState.permissions.screenShare === 'STAFF'}
+                          className="flex w-full min-h-[44px] items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-semibold text-foreground transition-colors duration-200 hover:border-primary/60"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <DesktopIcon size={16} aria-hidden="true" />
+                            <span>Screen share</span>
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {callState.permissions.screenShare === 'STAFF' ? 'Staff only' : 'Everyone'}
+                          </span>
+                        </button>
+                      </div>
+                    ) : null}
                     {onToggleWaitingRoom ? (
                       <button
                         type="button"
@@ -757,7 +887,9 @@ export function CallRoomView({
             }}
             aria-pressed={callState.screenSharing}
             aria-label={callState.screenSharing ? 'Stop screen share' : 'Share screen'}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+            disabled={!canScreenShare}
+            title={canScreenShare ? undefined : 'The host restricted screen sharing to staff'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-60 ${
               callState.screenSharing
                 ? 'border-accent bg-accent text-on-accent'
                 : 'border-border bg-muted text-foreground hover:border-primary/60'

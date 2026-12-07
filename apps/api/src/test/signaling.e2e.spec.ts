@@ -654,4 +654,151 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     expect(demoteAck.ok).toBe(true);
     expect((await demoteChanged).role).toBe('PARTICIPANT');
   });
+
+  it('enforces permissions, mute requests, screen share, and blocks a removed guest over sockets', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('pm-h@example.com', 'Host');
+    const peerToken = await registerUser('pm-p@example.com', 'Peer Two');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const sPeer = trackSocket(await connectSocket(baseUrl, { token: peerToken }));
+
+    const hostJoin = (await sHost.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    const peerJoin = (await sPeer.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+
+    expect(hostJoin.permissions).toEqual({ chat: 'EVERYONE', screenShare: 'EVERYONE' });
+    expect(peerJoin.ok).toBe(true);
+    const peerId = peerJoin.self?.peerId ?? '';
+    const hostPeerId = hostJoin.self?.peerId ?? '';
+
+    // A non-host cannot change room permissions.
+    const permAbuseErr = onceEvent<SignalingErrorEventPayload>(sPeer, 'error');
+    const permAbuseAck = (await sPeer.emitWithAck('set-permissions', {
+      v: 1,
+      roomSlug: room.slug,
+      chat: 'STAFF',
+      screenShare: 'STAFF',
+    })) as { ok: boolean };
+    expect(permAbuseAck.ok).toBe(false);
+    expect((await permAbuseErr).code).toBe('FORBIDDEN');
+
+    // Host sets STAFF-only permissions; every peer sees permissions-changed.
+    const permChanged = onceEvent<{ chat: string; screenShare: string }>(sPeer, 'permissions-changed');
+    const permAck = (await sHost.emitWithAck('set-permissions', {
+      v: 1,
+      roomSlug: room.slug,
+      chat: 'STAFF',
+      screenShare: 'STAFF',
+    })) as { ok: boolean };
+    expect(permAck.ok).toBe(true);
+    expect(await permChanged).toMatchObject({ chat: 'STAFF', screenShare: 'STAFF' });
+
+    // A participant cannot chat or share their screen once the room is STAFF-only.
+    const chatAbuseErr = onceEvent<SignalingErrorEventPayload>(sPeer, 'error');
+    const chatAbuseAck = (await sPeer.emitWithAck('chat', {
+      v: 1,
+      roomSlug: room.slug,
+      message: 'blocked chat',
+    })) as { ok: boolean };
+    expect(chatAbuseAck.ok).toBe(false);
+    expect((await chatAbuseErr).code).toBe('FORBIDDEN');
+
+    const shareAbuseErr = onceEvent<SignalingErrorEventPayload>(sPeer, 'error');
+    const shareAbuseAck = (await sPeer.emitWithAck('screen-share', {
+      v: 1,
+      roomSlug: room.slug,
+      sharing: true,
+    })) as { ok: boolean };
+    expect(shareAbuseAck.ok).toBe(false);
+    expect((await shareAbuseErr).code).toBe('FORBIDDEN');
+
+    // Host promotes the peer; staff may then share their screen and the room sees screen-share.
+    await sHost.emitWithAck('set-role', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: peerId,
+      role: 'MODERATOR',
+    });
+    const shareEvent = onceEvent<{ peerId: string; sharing: boolean }>(sHost, 'screen-share');
+    const shareAck = (await sPeer.emitWithAck('screen-share', {
+      v: 1,
+      roomSlug: room.slug,
+      sharing: true,
+    })) as { ok: boolean };
+    expect(shareAck.ok).toBe(true);
+    expect((await shareEvent).peerId).toBe(peerId);
+
+    // Host requests a mute from the moderator; only the target receives mute-request.
+    const muteReq = onceEvent<{ targetPeerId: string; byPeerId: string; byName: string }>(
+      sPeer,
+      'mute-request',
+    );
+    const muteReqAck = (await sHost.emitWithAck('mute-request', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: peerId,
+    })) as { ok: boolean };
+    expect(muteReqAck.ok).toBe(true);
+    expect(await muteReq).toMatchObject({ targetPeerId: peerId, byName: 'Host' });
+
+    // A moderator cannot request a mute from the host.
+    const modMuteErr = onceEvent<SignalingErrorEventPayload>(sPeer, 'error');
+    const modMuteAck = (await sPeer.emitWithAck('mute-request', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: hostPeerId,
+    })) as { ok: boolean };
+    expect(modMuteAck.ok).toBe(false);
+    expect((await modMuteErr).code).toBe('FORBIDDEN');
+
+    // The target answers the mute request; the room sees mute-response.
+    const muteResp = onceEvent<{ targetPeerId: string; accepted: boolean }>(sHost, 'mute-response');
+    const muteRespAck = (await sPeer.emitWithAck('mute-response', {
+      v: 1,
+      roomSlug: room.slug,
+      accepted: true,
+    })) as { ok: boolean };
+    expect(muteRespAck.ok).toBe(true);
+    expect(await muteResp).toMatchObject({ targetPeerId: peerId, accepted: true });
+
+    // A guest who is removed by the host is blocked by invite jti, even under a new guest name.
+    const inviteRes = await request(httpServer)
+      .post(`/rooms/${room.slug}/invites`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({})
+      .expect(201);
+    const inviteToken = (inviteRes.body as RoomInviteResponse).inviteToken;
+
+    const guestSock = trackSocket(await connectSocket(baseUrl, { inviteToken, guestName: 'Guest One' }));
+    const guestJoin = (await guestSock.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(guestJoin.ok).toBe(true);
+
+    const guestKick = onceEvent<KickEventPayload>(guestSock, 'kick');
+    await sHost.emitWithAck('kick', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: guestJoin.self?.peerId ?? '',
+      reason: 'Removed',
+    });
+    expect((await guestKick).targetPeerId).toBe(guestJoin.self?.peerId);
+
+    const renamedGuest = trackSocket(
+      await connectSocket(baseUrl, { inviteToken, guestName: 'Guest Renamed' }),
+    );
+    const renamedErr = onceEvent<SignalingErrorEventPayload>(renamedGuest, 'error');
+    const renamedAck = (await renamedGuest.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(renamedAck.ok).toBe(false);
+    expect((await renamedErr).code).toBe('KICKED');
+  });
 });

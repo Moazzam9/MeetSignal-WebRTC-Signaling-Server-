@@ -62,6 +62,10 @@ describe('SignalingService boot warning (P0-1)', () => {
       roomMember: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      roomBlock: {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
     } as unknown as PrismaService;
 
     const service = new SignalingService(
@@ -109,6 +113,10 @@ describe('SignalingService waiting room', () => {
         ),
       },
       roomMember: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomBlock: {
+        findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
       },
     };
@@ -275,6 +283,10 @@ describe('SignalingService moderator role', () => {
       roomMember: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      roomBlock: {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
     };
 
     const service = new SignalingService(
@@ -342,7 +354,7 @@ describe('SignalingService moderator role', () => {
     expect(admitted.admitted.admission).toBe('admitted');
     expect(service.assertJoinedPeer('sock-guest', 'mod-room').state).toBe('connected');
 
-    const removed = service.kickPeer('sock-mod', 'mod-room', patJoin.self.peerId);
+    const removed = await service.kickPeer('sock-mod', 'mod-room', patJoin.self.peerId);
     expect(removed.targetPeerId).toBe(patJoin.self.peerId);
     expect(() => service.assertJoinedPeer('sock-pat', 'mod-room')).toThrow();
   });
@@ -379,14 +391,14 @@ describe('SignalingService moderator role', () => {
     ).rejects.toThrow('Only the host can change participant roles');
 
     // A moderator cannot remove the host.
-    expect(() => service.kickPeer('sock-mod-a', 'mod-room', hostJoin.self.peerId)).toThrow(
-      'The host cannot be removed',
-    );
+    await expect(
+      service.kickPeer('sock-mod-a', 'mod-room', hostJoin.self.peerId),
+    ).rejects.toThrow('The host cannot be removed');
 
     // A moderator cannot remove another moderator.
-    expect(() => service.kickPeer('sock-mod-a', 'mod-room', modB.self.peerId)).toThrow(
-      'Moderators can only remove participants',
-    );
+    await expect(
+      service.kickPeer('sock-mod-a', 'mod-room', modB.self.peerId),
+    ).rejects.toThrow('Moderators can only remove participants');
 
     // The host role cannot be changed (including self-demotion).
     await expect(
@@ -402,5 +414,252 @@ describe('SignalingService moderator role', () => {
     );
     expect(demoted.role).toBe('PARTICIPANT');
     expect(service.assertJoinedPeer('sock-mod-a', 'mod-room').role).toBe('PARTICIPANT');
+  });
+});
+
+describe('SignalingService participant management (blocks, mute, permissions)', () => {
+  const hostIdentity = {
+    kind: 'user' as const,
+    userId: 'host-1',
+    email: 'host@example.com',
+    displayName: 'Host',
+  };
+  const patIdentity = {
+    kind: 'user' as const,
+    userId: 'user-pat',
+    email: 'pat@example.com',
+    displayName: 'Pat',
+  };
+  const modIdentity = {
+    kind: 'user' as const,
+    userId: 'user-mod',
+    email: 'mod@example.com',
+    displayName: 'Mod',
+  };
+  const otherIdentity = {
+    kind: 'user' as const,
+    userId: 'user-other',
+    email: 'other@example.com',
+    displayName: 'Other',
+  };
+  const guestIdentity = {
+    kind: 'guest' as const,
+    roomId: 'room-pm',
+    slug: 'pm-room',
+    guestName: 'Guest One',
+    jti: 'jti-1',
+  };
+
+  interface PmState {
+    blocks: { userId?: string; inviteJti?: string }[];
+    chatPermission: 'EVERYONE' | 'STAFF';
+    screenSharePermission: 'EVERYONE' | 'STAFF';
+  }
+
+  function createPmService(partialState?: Partial<PmState>) {
+    const state: PmState = {
+      blocks: partialState?.blocks ?? [],
+      chatPermission: partialState?.chatPermission ?? 'EVERYONE',
+      screenSharePermission: partialState?.screenSharePermission ?? 'EVERYONE',
+    };
+    const prisma = {
+      room: {
+        findUnique: jest.fn().mockImplementation(() =>
+          Promise.resolve({
+            id: 'room-pm',
+            slug: 'pm-room',
+            hostId: 'host-1',
+            status: 'OPEN',
+            passcodeHash: null,
+            waitingRoomEnabled: false,
+            chatPermission: state.chatPermission,
+            screenSharePermission: state.screenSharePermission,
+          }),
+        ),
+        update: jest
+          .fn()
+          .mockImplementation(
+            ({
+              data,
+            }: {
+              data: { chatPermission: 'EVERYONE' | 'STAFF'; screenSharePermission: 'EVERYONE' | 'STAFF' };
+            }) => {
+              state.chatPermission = data.chatPermission;
+              state.screenSharePermission = data.screenSharePermission;
+              return Promise.resolve(data);
+            },
+          ),
+      },
+      roomMember: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomBlock: {
+        findMany: jest.fn().mockImplementation(() => Promise.resolve([...state.blocks])),
+        upsert: jest
+          .fn()
+          .mockImplementation(({ create }: { create: { userId?: string; inviteJti?: string } }) => {
+            state.blocks.push(
+              create.userId ? { userId: create.userId } : { inviteJti: create.inviteJti },
+            );
+            return Promise.resolve({});
+          }),
+      },
+    };
+
+    const service = new SignalingService(
+      prisma as unknown as PrismaService,
+      undefined as unknown as JwtService,
+      undefined as unknown as InviteTokenService,
+      { get: () => undefined } as unknown as ConfigService<EnvConfig, true>,
+    );
+
+    return { service, prisma, state };
+  }
+
+  it('blocks a removed authenticated user from rejoining and persists the block by user id', async () => {
+    const { service, prisma, state } = createPmService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    const pat = await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+
+    await service.kickPeer('sock-host', 'pm-room', pat.self.peerId);
+
+    expect(prisma.roomBlock.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: { roomId: 'room-pm', userId: 'user-pat' } }),
+    );
+    expect(state.blocks).toEqual([{ userId: 'user-pat' }]);
+
+    await expect(
+      service.joinRoom('sock-pat-2', patIdentity, { roomSlug: 'pm-room' }),
+    ).rejects.toThrow('You have been removed from this room');
+  });
+
+  it('blocks a removed guest by invite jti even when they rejoin under a new guest name', async () => {
+    const { service, state } = createPmService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    const joined = await service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'pm-room' });
+
+    await service.kickPeer('sock-host', 'pm-room', joined.self.peerId);
+    expect(state.blocks).toEqual([{ inviteJti: 'jti-1' }]);
+
+    const renamed = { ...guestIdentity, guestName: 'Totally Different Name' };
+    await expect(
+      service.joinRoom('sock-guest-2', renamed, { roomSlug: 'pm-room' }),
+    ).rejects.toThrow('You have been removed from this room');
+  });
+
+  it('keeps a block in effect after a simulated API restart (reloaded from PostgreSQL)', async () => {
+    const blocks: { userId?: string; inviteJti?: string }[] = [];
+    const first = createPmService({ blocks });
+    await first.service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    const pat = await first.service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+    await first.service.kickPeer('sock-host', 'pm-room', pat.self.peerId);
+
+    // Simulated restart: a brand-new service instance with an empty in-memory room map
+    // must reload the persisted block from PostgreSQL before admitting anyone.
+    const second = createPmService({ blocks });
+    await second.service.joinRoom('sock-host-2', hostIdentity, { roomSlug: 'pm-room' });
+
+    await expect(
+      second.service.joinRoom('sock-pat-2', patIdentity, { roomSlug: 'pm-room' }),
+    ).rejects.toThrow('You have been removed from this room');
+  });
+
+  it('refuses to remove (and block) a peer for non-staff participants', async () => {
+    const { service, prisma } = createPmService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+    const other = await service.joinRoom('sock-other', otherIdentity, { roomSlug: 'pm-room' });
+
+    await expect(
+      service.kickPeer('sock-pat', 'pm-room', other.self.peerId),
+    ).rejects.toThrow('Only the host or a moderator can perform this action');
+    expect(prisma.roomBlock.upsert).not.toHaveBeenCalled();
+  });
+
+  it('requires staff for mute requests and never lets a moderator target the host or another moderator', async () => {
+    const { service } = createPmService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    const mod = await service.joinRoom('sock-mod', modIdentity, { roomSlug: 'pm-room' });
+    const pat = await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+    await service.setParticipantRole('sock-host', 'pm-room', mod.self.peerId, 'MODERATOR');
+    const hostPeerId = service.assertJoinedPeer('sock-host', 'pm-room').peerId;
+
+    // A non-staff participant cannot request a mute at all.
+    expect(() => service.requestMute('sock-pat', 'pm-room', mod.self.peerId)).toThrow(
+      'Only the host or a moderator can perform this action',
+    );
+
+    // Nobody can request a mute from themselves, and the host cannot be asked to mute.
+    expect(() => service.requestMute('sock-host', 'pm-room', hostPeerId)).toThrow(
+      'You cannot request a mute from yourself',
+    );
+    expect(() => service.requestMute('sock-mod', 'pm-room', hostPeerId)).toThrow(
+      'The host cannot be asked to mute',
+    );
+
+    // A moderator cannot request a mute from another moderator.
+    const mod2 = await service.joinRoom('sock-mod-2', otherIdentity, { roomSlug: 'pm-room' });
+    await service.setParticipantRole('sock-host', 'pm-room', mod2.self.peerId, 'MODERATOR');
+    expect(() => service.requestMute('sock-mod', 'pm-room', mod2.self.peerId)).toThrow(
+      'Moderators can only request mutes from participants',
+    );
+
+    // Staff may request a mute from a participant.
+    expect(service.requestMute('sock-host', 'pm-room', mod.self.peerId).targetPeerId).toBe(
+      mod.self.peerId,
+    );
+    expect(service.requestMute('sock-mod', 'pm-room', pat.self.peerId).targetPeerId).toBe(
+      pat.self.peerId,
+    );
+
+    // The target's response is attributed to the target peer.
+    expect(service.respondToMute('sock-pat', 'pm-room', true)).toEqual({
+      roomSlug: 'pm-room',
+      targetPeerId: pat.self.peerId,
+      accepted: true,
+    });
+  });
+
+  it('enforces host-only permission changes and STAFF-only chat and screen share', async () => {
+    const { service, prisma } = createPmService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    const mod = await service.joinRoom('sock-mod', modIdentity, { roomSlug: 'pm-room' });
+    await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+    await service.setParticipantRole('sock-host', 'pm-room', mod.self.peerId, 'MODERATOR');
+
+    // Only the host may change room permissions.
+    await expect(
+      service.setRoomPermissions('sock-pat', 'pm-room', 'STAFF', 'STAFF'),
+    ).rejects.toThrow('Only the host can change room permissions');
+
+    const updated = await service.setRoomPermissions('sock-host', 'pm-room', 'STAFF', 'STAFF');
+    expect(updated).toEqual({
+      roomSlug: 'pm-room',
+      chat: 'STAFF',
+      screenShare: 'STAFF',
+      byPeerId: service.assertJoinedPeer('sock-host', 'pm-room').peerId,
+    });
+    expect(prisma.room.update).toHaveBeenCalledWith({
+      where: { id: 'room-pm' },
+      data: { chatPermission: 'STAFF', screenSharePermission: 'STAFF' },
+    });
+    expect(service.getRoomPermissions('pm-room')).toEqual({ chat: 'STAFF', screenShare: 'STAFF' });
+
+    // A participant cannot chat or share their screen when the room is STAFF-only.
+    expect(() => service.recordChatMessage('sock-pat', 'pm-room', 'hi')).toThrow(
+      'Only the host and moderators can send chat messages',
+    );
+    expect(() => service.setScreenShareState('sock-pat', 'pm-room', true)).toThrow(
+      'Only the host and moderators can share their screen',
+    );
+
+    // Staff may chat and share their screen.
+    expect(service.recordChatMessage('sock-host', 'pm-room', 'host message').text).toBe(
+      'host message',
+    );
+    expect(service.recordChatMessage('sock-mod', 'pm-room', 'mod message').text).toBe(
+      'mod message',
+    );
+    expect(service.setScreenShareState('sock-mod', 'pm-room', true).sharing).toBe(true);
   });
 });
