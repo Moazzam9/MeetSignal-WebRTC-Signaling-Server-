@@ -1,6 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
 import {
-  BroadcastIcon,
   MoonIcon,
   PulseIcon,
   SignOutIcon,
@@ -23,9 +22,12 @@ export function AppHeader() {
             to="/"
             className="flex items-center gap-2.5 rounded-lg text-foreground transition-opacity duration-200 hover:opacity-90"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/15 text-secondary ring-1 ring-primary/40">
-              <BroadcastIcon size={22} weight="duotone" aria-hidden="true" />
-            </span>
+            <img
+              src="/logo.png"
+              alt=""
+              aria-hidden="true"
+              className="h-12 w-12 rounded-lg object-contain"
+            />
             <span>
               <span className="block text-base font-bold leading-tight tracking-tight">
                 MeetSignal
