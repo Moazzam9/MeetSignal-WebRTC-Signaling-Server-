@@ -1,11 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import {
-  MoonIcon,
-  PulseIcon,
-  SignOutIcon,
-  SunIcon,
-  VideoCameraIcon,
-} from '@phosphor-icons/react';
+import { MoonIcon, PulseIcon, SignOutIcon, SunIcon, VideoCameraIcon } from '@phosphor-icons/react';
 import { useAuth } from '../state/use-auth';
 import { useTheme } from '../state/use-theme';
 
