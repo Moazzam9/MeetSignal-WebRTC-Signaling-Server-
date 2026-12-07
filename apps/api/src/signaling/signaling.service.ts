@@ -264,6 +264,7 @@ export class SignalingService implements OnModuleInit {
         status: true,
         passcodeHash: true,
         waitingRoomEnabled: true,
+        locked: true,
         chatPermission: true,
         screenSharePermission: true,
       },
@@ -293,6 +294,7 @@ export class SignalingService implements OnModuleInit {
 
     const room = this.getOrCreateRoomRuntime(dbRoom);
     room.waitingRoomEnabled = dbRoom.waitingRoomEnabled;
+    room.locked = dbRoom.locked;
     room.chatPermission = dbRoom.chatPermission ?? 'EVERYONE';
     room.screenSharePermission = dbRoom.screenSharePermission ?? 'EVERYONE';
     await this.ensureBlocksLoaded(room);
@@ -302,8 +304,7 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('KICKED', 'You have been removed from this room');
     }
 
-    const role: RoomRole =
-      identity.kind === 'user' && identity.userId === room.hostId ? 'HOST' : 'PARTICIPANT';
+    const role: RoomRole = await this.resolveJoinRole(room, identity);
 
     const existingPeerId = room.peerIdByParticipantKey.get(participantKey);
     const existingPeer = existingPeerId ? room.peersByPeerId.get(existingPeerId) : undefined;
@@ -358,7 +359,7 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('ROOM_LOCKED', 'Room is currently locked by the host');
     }
 
-    const mustWait = room.waitingRoomEnabled && role !== 'HOST';
+    const mustWait = room.waitingRoomEnabled && !this.isStaffRole(role);
     if (mustWait) {
       const waiting = this.addWaitingPeer(room, socketId, identity, participantKey);
       return {
@@ -481,11 +482,11 @@ export class SignalingService implements OnModuleInit {
     return peer;
   }
 
-  setRoomLock(
+  async setRoomLock(
     socketId: string,
     roomSlug: string,
     locked: boolean,
-  ): { roomSlug: string; locked: boolean; byPeerId: string } {
+  ): Promise<{ roomSlug: string; locked: boolean; byPeerId: string }> {
     const peer = this.assertJoinedPeer(socketId, roomSlug);
     if (peer.role !== 'HOST') {
       throw new SignalingDomainError('FORBIDDEN', 'Only the host can lock or unlock the room');
@@ -496,6 +497,10 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
     }
     room.locked = locked;
+    await this.prisma.room.update({
+      where: { id: room.roomId },
+      data: { locked },
+    });
 
     return {
       roomSlug: room.slug,
@@ -977,6 +982,7 @@ export class SignalingService implements OnModuleInit {
     slug: string;
     hostId: string;
     waitingRoomEnabled?: boolean;
+    locked?: boolean;
     chatPermission?: RoomPermission;
     screenSharePermission?: RoomPermission;
   }): RoomRuntime {
@@ -989,7 +995,7 @@ export class SignalingService implements OnModuleInit {
       roomId: dbRoom.id,
       slug: dbRoom.slug,
       hostId: dbRoom.hostId,
-      locked: false,
+      locked: dbRoom.locked === true,
       waitingRoomEnabled: dbRoom.waitingRoomEnabled === true,
       chatPermission: dbRoom.chatPermission ?? 'EVERYONE',
       screenSharePermission: dbRoom.screenSharePermission ?? 'EVERYONE',
@@ -1003,6 +1009,23 @@ export class SignalingService implements OnModuleInit {
     };
     this.rooms.set(dbRoom.slug, created);
     return created;
+  }
+
+  private async resolveJoinRole(
+    room: RoomRuntime,
+    identity: HandshakeIdentity,
+  ): Promise<RoomRole> {
+    if (identity.kind === 'guest') {
+      return 'PARTICIPANT';
+    }
+    if (identity.userId === room.hostId) {
+      return 'HOST';
+    }
+    const membership = await this.prisma.roomMember.findUnique({
+      where: { roomId_userId: { roomId: room.roomId, userId: identity.userId } },
+      select: { role: true },
+    });
+    return membership?.role === 'MODERATOR' ? 'MODERATOR' : 'PARTICIPANT';
   }
 
   private removePeerFromRoom(room: RoomRuntime, peer: PeerSessionMachine): void {

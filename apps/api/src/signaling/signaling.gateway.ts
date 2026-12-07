@@ -504,10 +504,10 @@ export class SignalingGateway
   }
 
   @SubscribeMessage('lock')
-  handleLock(
+  async handleLock(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() rawPayload: unknown,
-  ): { ok: boolean } {
+  ): Promise<{ ok: boolean }> {
     if (!this.consumeRateLimit(client, 'lock')) {
       return { ok: false };
     }
@@ -519,7 +519,7 @@ export class SignalingGateway
     }
 
     try {
-      const updated = this.signalingService.setRoomLock(
+      const updated = await this.signalingService.setRoomLock(
         client.id,
         parsed.data.roomSlug,
         parsed.data.locked,

@@ -31,6 +31,7 @@ interface StoredRoom {
   status: 'OPEN' | 'CLOSED';
   passcodeHash: string | null;
   waitingRoomEnabled: boolean;
+  locked: boolean;
   chatPermission: 'EVERYONE' | 'STAFF';
   screenSharePermission: 'EVERYONE' | 'STAFF';
   createdAt: Date;
@@ -163,6 +164,7 @@ export function createInMemoryPrisma(): PrismaService {
           hostId: string;
           passcodeHash: string | null;
           waitingRoomEnabled?: boolean;
+          locked?: boolean;
           chatPermission?: 'EVERYONE' | 'STAFF';
           screenSharePermission?: 'EVERYONE' | 'STAFF';
           members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
@@ -177,6 +179,7 @@ export function createInMemoryPrisma(): PrismaService {
           status: 'OPEN',
           passcodeHash: data.passcodeHash,
           waitingRoomEnabled: data.waitingRoomEnabled === true,
+          locked: data.locked === true,
           chatPermission: data.chatPermission ?? 'EVERYONE',
           screenSharePermission: data.screenSharePermission ?? 'EVERYONE',
           createdAt: now,
@@ -241,6 +244,17 @@ export function createInMemoryPrisma(): PrismaService {
       },
     },
     roomMember: {
+      findUnique: ({
+        where,
+      }: {
+        where: { roomId_userId: { roomId: string; userId: string } };
+      }) => {
+        const found = members.find(
+          (m) =>
+            m.roomId === where.roomId_userId.roomId && m.userId === where.roomId_userId.userId,
+        );
+        return Promise.resolve(found ? { role: found.role } : null);
+      },
       upsert: ({
         where,
         create,

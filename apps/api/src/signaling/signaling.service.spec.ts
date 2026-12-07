@@ -60,6 +60,7 @@ describe('SignalingService boot warning (P0-1)', () => {
         }),
       },
       roomMember: {
+        findUnique: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({}),
       },
       roomBlock: {
@@ -113,6 +114,7 @@ describe('SignalingService waiting room', () => {
         ),
       },
       roomMember: {
+        findUnique: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({}),
       },
       roomBlock: {
@@ -281,6 +283,7 @@ describe('SignalingService moderator role', () => {
         }),
       },
       roomMember: {
+        findUnique: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({}),
       },
       roomBlock: {
@@ -491,6 +494,7 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
           ),
       },
       roomMember: {
+        findUnique: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({}),
       },
       roomBlock: {
@@ -498,9 +502,10 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
         upsert: jest
           .fn()
           .mockImplementation(({ create }: { create: { userId?: string; inviteJti?: string } }) => {
-            state.blocks.push(
-              create.userId ? { userId: create.userId } : { inviteJti: create.inviteJti },
-            );
+            const block: { userId?: string; inviteJti?: string } = {};
+            if (create.userId !== undefined) block.userId = create.userId;
+            if (create.inviteJti !== undefined) block.inviteJti = create.inviteJti;
+            state.blocks.push(block);
             return Promise.resolve({});
           }),
       },
@@ -661,5 +666,179 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
       'mod message',
     );
     expect(service.setScreenShareState('sock-mod', 'pm-room', true).sharing).toBe(true);
+  });
+});
+
+describe('SignalingService persistent room state (locked, waiting room, moderator roles)', () => {
+  type PersistedRole = 'HOST' | 'MODERATOR' | 'PARTICIPANT';
+
+  interface PersistedState {
+    locked: boolean;
+    waitingRoomEnabled: boolean;
+    members: Map<string, PersistedRole>;
+  }
+
+  function freshState(): PersistedState {
+    return {
+      locked: false,
+      waitingRoomEnabled: false,
+      members: new Map<string, PersistedRole>(),
+    };
+  }
+
+  function createPersistentService(state: PersistedState) {
+    const prisma = {
+      room: {
+        findUnique: jest.fn().mockImplementation(() =>
+          Promise.resolve({
+            id: 'room-persist',
+            slug: 'persist-room',
+            hostId: 'host-1',
+            status: 'OPEN',
+            passcodeHash: null,
+            waitingRoomEnabled: state.waitingRoomEnabled,
+            locked: state.locked,
+            chatPermission: 'EVERYONE',
+            screenSharePermission: 'EVERYONE',
+          }),
+        ),
+        update: jest
+          .fn()
+          .mockImplementation(
+            ({
+              data,
+            }: {
+              data: { locked?: boolean; waitingRoomEnabled?: boolean };
+            }): Promise<unknown> => {
+              if (data.locked !== undefined) state.locked = data.locked;
+              if (data.waitingRoomEnabled !== undefined) {
+                state.waitingRoomEnabled = data.waitingRoomEnabled;
+              }
+              return Promise.resolve(data);
+            },
+          ),
+      },
+      roomMember: {
+        findUnique: jest
+          .fn()
+          .mockImplementation(
+            ({ where }: { where: { roomId_userId: { userId: string } } }): Promise<unknown> => {
+              const role = state.members.get(where.roomId_userId.userId);
+              return Promise.resolve(role ? { role } : null);
+            },
+          ),
+        upsert: jest
+          .fn()
+          .mockImplementation(
+            ({ create }: { create: { userId: string; role: PersistedRole } }): Promise<unknown> => {
+              state.members.set(create.userId, create.role);
+              return Promise.resolve({});
+            },
+          ),
+      },
+      roomBlock: {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+    };
+
+    const service = new SignalingService(
+      prisma as unknown as PrismaService,
+      undefined as unknown as JwtService,
+      undefined as unknown as InviteTokenService,
+      { get: () => undefined } as unknown as ConfigService<EnvConfig, true>,
+    );
+
+    return { service, prisma };
+  }
+
+  const hostIdentity = {
+    kind: 'user' as const,
+    userId: 'host-1',
+    email: 'host@example.com',
+    displayName: 'Host',
+  };
+  const modIdentity = {
+    kind: 'user' as const,
+    userId: 'user-mod',
+    email: 'mod@example.com',
+    displayName: 'Mod',
+  };
+  const guestIdentity = {
+    kind: 'guest' as const,
+    roomId: 'room-persist',
+    slug: 'persist-room',
+    guestName: 'Guest Pat',
+    jti: 'jti-persist',
+  };
+
+  it('persists the lock flag and restores it after a simulated API restart', async () => {
+    const state = freshState();
+    const first = createPersistentService(state);
+    await first.service.joinRoom('sock-host', hostIdentity, { roomSlug: 'persist-room' });
+    await first.service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'persist-room' });
+
+    // Only the host may lock or unlock the room.
+    await expect(
+      first.service.setRoomLock('sock-guest', 'persist-room', true),
+    ).rejects.toThrow('Only the host can lock or unlock the room');
+    expect(first.prisma.room.update).not.toHaveBeenCalled();
+
+    const locked = await first.service.setRoomLock('sock-host', 'persist-room', true);
+    expect(locked.locked).toBe(true);
+    expect(state.locked).toBe(true);
+    expect(first.prisma.room.update).toHaveBeenCalledWith({
+      where: { id: 'room-persist' },
+      data: { locked: true },
+    });
+
+    // Simulated restart: a fresh service with an empty in-memory map must
+    // reload the persisted lock from PostgreSQL before admitting anyone.
+    const second = createPersistentService(state);
+    const hostRejoin = await second.service.joinRoom('sock-host-2', hostIdentity, {
+      roomSlug: 'persist-room',
+    });
+    expect(hostRejoin.locked).toBe(true);
+
+    await expect(
+      second.service.joinRoom('sock-guest-2', guestIdentity, { roomSlug: 'persist-room' }),
+    ).rejects.toThrow('Room is currently locked by the host');
+  });
+
+  it('restores waiting-room and moderator role state after a simulated API restart', async () => {
+    const state = freshState();
+    const first = createPersistentService(state);
+    await first.service.joinRoom('sock-host', hostIdentity, { roomSlug: 'persist-room' });
+    const mod = await first.service.joinRoom('sock-mod', modIdentity, { roomSlug: 'persist-room' });
+
+    await first.service.setWaitingRoomEnabled('sock-host', 'persist-room', true);
+    await first.service.setParticipantRole(
+      'sock-host',
+      'persist-room',
+      mod.self.peerId,
+      'MODERATOR',
+    );
+    expect(state.waitingRoomEnabled).toBe(true);
+    expect(state.members.get('user-mod')).toBe('MODERATOR');
+
+    // Simulated restart: settings and roles must be reloaded from PostgreSQL.
+    const second = createPersistentService(state);
+    await second.service.joinRoom('sock-host-2', hostIdentity, { roomSlug: 'persist-room' });
+    const modRejoin = await second.service.joinRoom('sock-mod-2', modIdentity, {
+      roomSlug: 'persist-room',
+    });
+
+    // The restored moderator is staff, so they bypass the waiting room.
+    expect(modRejoin.admission).toBe('admitted');
+    expect(modRejoin.self.role).toBe('MODERATOR');
+
+    // A plain guest still has to wait, but the restored moderator can admit them.
+    const guest = await second.service.joinRoom('sock-guest', guestIdentity, {
+      roomSlug: 'persist-room',
+    });
+    expect(guest.admission).toBe('waiting');
+
+    const admitted = await second.service.admitPeer('sock-mod-2', 'persist-room', guest.self.peerId);
+    expect(admitted.admitted.admission).toBe('admitted');
   });
 });

@@ -72,6 +72,7 @@ model Room {
   status                RoomStatus     @default(OPEN)
   passcodeHash          String?
   waitingRoomEnabled    Boolean        @default(false)
+  locked                Boolean        @default(false)
   chatPermission        RoomPermission @default(EVERYONE)
   screenSharePermission RoomPermission @default(EVERYONE)
   createdAt             DateTime       @default(now())
