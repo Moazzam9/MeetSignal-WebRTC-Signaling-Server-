@@ -580,7 +580,7 @@ export function CallRoomView({
       </div>
 
       <footer className="sticky bottom-0 z-20 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={onToggleAudio}

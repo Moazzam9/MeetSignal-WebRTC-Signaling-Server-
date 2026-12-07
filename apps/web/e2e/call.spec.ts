@@ -246,6 +246,7 @@ test.describe('MeetSignal Stage 4 Two-Browser WebRTC Call E2E', () => {
       await hostPage.getByRole('button', { name: 'Close side panel' }).click();
 
       // 9. Verify responsive layout and capture screenshots at 375px, 768px, 1024px, 1440px
+      await expect(hostPage.getByText('Camera off / connection issue')).toHaveCount(0);
       for (const vp of VIEWPORTS) {
         await hostPage.setViewportSize({ width: vp.width, height: vp.height });
         await hostPage.waitForTimeout(200);
@@ -344,10 +345,11 @@ test.describe('MeetSignal Stage 4 Two-Browser WebRTC Call E2E', () => {
       await expect(hostPage.getByText('2 / 4 Peers')).toBeVisible();
       await expect(guestPage.getByText('2 / 4 Peers')).toBeVisible();
 
-      // Verify candidate-type badge renders next to quality badge
+      // Verify candidate-type badge renders next to quality badge and remote video unmuted cleanly
       const hostCandidateBadge = hostPage.locator('[data-testid^="candidate-type-"]').first();
       await expect(hostCandidateBadge).toBeVisible();
       await expect(hostCandidateBadge).toHaveText(/^(host|srflx|prflx|relay)$/i);
+      await expect(hostPage.getByText('Camera off / connection issue')).toHaveCount(0);
       await hostPage.screenshot({
         path: path.join(screenshotDir, 'candidate-type-badge.png'),
         fullPage: false,

@@ -39,12 +39,16 @@ interface PeerMeshEntry {
   remotePeerId: string;
   pc: RTCPeerConnection;
   polite: boolean;
+  awaitingInitialOffer: boolean;
+  negotiationEpoch: number;
   makingOffer: boolean;
   ignoreOffer: boolean;
   isSettingRemoteAnswerPending: boolean;
   remoteTracks: MediaStreamTrack[];
   hadVideoTrack: boolean;
   hadAudioTrack: boolean;
+  lastEmittedVideoMuted: boolean | null;
+  lastEmittedAudioMuted: boolean | null;
   observedStreams: Set<MediaStream>;
   mediaCleanupFns: Array<() => void>;
   pendingIceCandidates: IceCandidateInitPayload[];
@@ -143,12 +147,16 @@ export class WebRtcMeshManager {
       remotePeerId,
       pc,
       polite,
+      awaitingInitialOffer: polite,
+      negotiationEpoch: 0,
       makingOffer: false,
       ignoreOffer: false,
       isSettingRemoteAnswerPending: false,
       remoteTracks: [],
       hadVideoTrack: false,
       hadAudioTrack: false,
+      lastEmittedVideoMuted: null,
+      lastEmittedAudioMuted: null,
       observedStreams: new Set<MediaStream>(),
       mediaCleanupFns: [],
       pendingIceCandidates: [],
@@ -190,7 +198,11 @@ export class WebRtcMeshManager {
     }
 
     pc.onnegotiationneeded = () => {
+      const capturedEpoch = entry.negotiationEpoch;
       void this.enqueueSignalingTask(entry, async () => {
+        if (entry.negotiationEpoch !== capturedEpoch) {
+          return;
+        }
         await this.handleNegotiationNeeded(entry);
       });
     };
@@ -252,6 +264,9 @@ export class WebRtcMeshManager {
 
     pc.onconnectionstatechange = () => {
       this.handleIceOrConnectionState(entry);
+      if (pc.connectionState === 'connected') {
+        this.syncRemoteMediaIfChanged(entry);
+      }
       void this.pollStats();
     };
 
@@ -293,6 +308,7 @@ export class WebRtcMeshManager {
       return;
     }
 
+    entry.awaitingInitialOffer = false;
     entry.pendingIceRestart = false;
     try {
       entry.makingOffer = true;
@@ -365,6 +381,8 @@ export class WebRtcMeshManager {
       await pc.setRemoteDescription({ type: 'offer', sdp });
       await this.flushPendingIceCandidates(entry);
       await pc.setLocalDescription();
+      entry.awaitingInitialOffer = false;
+      entry.negotiationEpoch += 1;
       if (pc.localDescription?.type === 'answer' && pc.localDescription.sdp) {
         this.callbacks.onAnswer(fromPeerId, pc.localDescription.sdp);
       }
@@ -482,21 +500,53 @@ export class WebRtcMeshManager {
     }
   }
 
-  private emitRemoteMedia(entry: PeerMeshEntry): void {
-    entry.remoteTracks = entry.remoteTracks.filter((t) => t.readyState !== 'ended');
-    const stream = new MediaStream(entry.remoteTracks);
-    const liveVideos = entry.remoteTracks.filter((t) => t.kind === 'video');
-    const liveAudios = entry.remoteTracks.filter((t) => t.kind === 'audio');
-
-    this.callbacks.onRemoteStream(entry.remotePeerId, stream);
-    this.callbacks.onRemoteMediaState?.(entry.remotePeerId, {
+  private computeRemoteMediaState(tracks: MediaStreamTrack[]): {
+    liveTracks: MediaStreamTrack[];
+    videoMuted: boolean;
+    audioMuted: boolean;
+    hasVideo: boolean;
+    hasAudio: boolean;
+  } {
+    const liveTracks = tracks.filter((t) => t.readyState !== 'ended');
+    const liveVideos = liveTracks.filter((t) => t.kind === 'video');
+    const liveAudios = liveTracks.filter((t) => t.kind === 'audio');
+    return {
+      liveTracks,
       hasVideo: liveVideos.length > 0,
       videoMuted: liveVideos.length > 0 && liveVideos.every((t) => t.muted),
-      videoEnded: entry.hadVideoTrack && liveVideos.length === 0,
       hasAudio: liveAudios.length > 0,
       audioMuted: liveAudios.length > 0 && liveAudios.every((t) => t.muted),
-      audioEnded: entry.hadAudioTrack && liveAudios.length === 0,
+    };
+  }
+
+  private emitRemoteMedia(entry: PeerMeshEntry): void {
+    const computed = this.computeRemoteMediaState(entry.remoteTracks);
+    entry.remoteTracks = computed.liveTracks;
+    entry.lastEmittedVideoMuted = computed.videoMuted;
+    entry.lastEmittedAudioMuted = computed.audioMuted;
+
+    const stream = new MediaStream(entry.remoteTracks);
+    this.callbacks.onRemoteStream(entry.remotePeerId, stream);
+    this.callbacks.onRemoteMediaState?.(entry.remotePeerId, {
+      hasVideo: computed.hasVideo,
+      videoMuted: computed.videoMuted,
+      videoEnded: entry.hadVideoTrack && !computed.hasVideo,
+      hasAudio: computed.hasAudio,
+      audioMuted: computed.audioMuted,
+      audioEnded: entry.hadAudioTrack && !computed.hasAudio,
     });
+  }
+
+  private syncRemoteMediaIfChanged(entry: PeerMeshEntry): void {
+    if (entry.remoteTracks.length === 0) return;
+    const computed = this.computeRemoteMediaState(entry.remoteTracks);
+    if (
+      computed.liveTracks.length !== entry.remoteTracks.length ||
+      computed.videoMuted !== entry.lastEmittedVideoMuted ||
+      computed.audioMuted !== entry.lastEmittedAudioMuted
+    ) {
+      this.emitRemoteMedia(entry);
+    }
   }
 
   private handleIceOrConnectionState(entry: PeerMeshEntry): void {
@@ -563,7 +613,7 @@ export class WebRtcMeshManager {
   }
 
   private async handleNegotiationNeeded(entry: PeerMeshEntry): Promise<void> {
-    if (entry.pc.signalingState !== 'stable') {
+    if (entry.awaitingInitialOffer || entry.pc.signalingState !== 'stable') {
       return;
     }
     try {
@@ -651,6 +701,8 @@ export class WebRtcMeshManager {
           };
           return;
         }
+
+        this.syncRemoteMediaIfChanged(entry);
 
         try {
           const stats = await entry.pc.getStats();

@@ -89,12 +89,12 @@ export function VideoTile({
         playsInline
         muted={isLocal}
         className={`h-full w-full object-cover ${isLocal && !isScreenShare ? '-scale-x-100' : ''} ${
-          hasVideo || isScreenShare ? 'block' : 'hidden'
+          hasVideo || isScreenShare ? 'opacity-100' : 'opacity-0'
         }`}
       />
 
       {!hasVideo && !isScreenShare ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-muted/60 p-4">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted/90 p-4">
           {hasTrackIssue ? (
             <WarningCircleIcon
               size={52}

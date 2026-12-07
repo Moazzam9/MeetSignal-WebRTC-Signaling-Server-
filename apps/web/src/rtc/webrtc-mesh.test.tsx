@@ -389,4 +389,83 @@ describe('WebRtcMeshManager TURN relay mode & candidate-type inspection (Stage 5
       globalThis.MediaStream = OriginalMediaStream;
     }
   });
+
+  it('suppresses polite initial glare offer until remote offer is answered and syncs unmuted state on connect', async () => {
+    const fakePc: Record<string, unknown> = {
+      signalingState: 'stable',
+      connectionState: 'connecting',
+      iceConnectionState: 'checking',
+      remoteDescription: null,
+      localDescription: null,
+      addTrack: vi.fn(() => ({ replaceTrack: vi.fn() })),
+      addTransceiver: vi.fn(() => ({ sender: { replaceTrack: vi.fn() } })),
+      createDataChannel: vi.fn(() => ({ readyState: 'open', send: vi.fn(), close: vi.fn() })),
+      setRemoteDescription: vi.fn((desc: { type: string; sdp: string }) => {
+        fakePc['remoteDescription'] = desc;
+        fakePc['signalingState'] = 'have-remote-offer';
+        return Promise.resolve(undefined);
+      }),
+      setLocalDescription: vi.fn(() => {
+        fakePc['localDescription'] = { type: 'answer', sdp: 'v=0\r\na=answer\r\n' };
+        fakePc['signalingState'] = 'stable';
+        return Promise.resolve(undefined);
+      }),
+      getStats: vi.fn(() => Promise.resolve(new Map())),
+      close: vi.fn(),
+    };
+
+    const OriginalRtc = globalThis.RTCPeerConnection;
+    const OriginalMediaStream = globalThis.MediaStream;
+    globalThis.RTCPeerConnection = vi.fn(() => fakePc) as unknown as typeof RTCPeerConnection;
+    globalThis.MediaStream = vi.fn(
+      (tracks?: FakeMediaTrack[]) => new FakeStream(tracks),
+    ) as unknown as typeof MediaStream;
+
+    try {
+      const onOffer = vi.fn();
+      const onAnswer = vi.fn();
+      const onRemoteMediaState = vi.fn();
+      const mesh = new WebRtcMeshManager({
+        onOffer,
+        onAnswer,
+        onIceCandidate: vi.fn(),
+        onRemoteStream: vi.fn(),
+        onRemoteMediaState,
+        onDataChannelMessage: vi.fn(),
+        onDataChannelStateChange: vi.fn(),
+        onQualityUpdate: vi.fn(),
+      });
+
+      mesh.setSessionContext('peer-a', null, null);
+      mesh.ensurePeer('peer-b'); // peer-a < peer-b => polite
+
+      (fakePc['onnegotiationneeded'] as () => void)();
+      await Promise.resolve();
+      expect(onOffer).not.toHaveBeenCalled();
+
+      const mutedVideo = new FakeMediaTrack('v-init', 'video');
+      mutedVideo.muted = true;
+      const remoteStream = new FakeStream([mutedVideo]);
+      const ontrack = fakePc['ontrack'] as (ev: { track: unknown; streams: unknown[] }) => void;
+      ontrack({ track: mutedVideo, streams: [remoteStream] });
+
+      await mesh.handleRemoteOffer('peer-b', 'v=0\r\na=offer\r\n');
+      expect(onAnswer).toHaveBeenCalledWith('peer-b', 'v=0\r\na=answer\r\n');
+
+      // Track unmutes without dispatching event before connectionState transitions to connected
+      mutedVideo.muted = false;
+      fakePc['connectionState'] = 'connected';
+      (fakePc['onconnectionstatechange'] as () => void)();
+
+      expect(onRemoteMediaState).toHaveBeenLastCalledWith(
+        'peer-b',
+        expect.objectContaining({ hasVideo: true, videoMuted: false }),
+      );
+
+      mesh.destroy();
+    } finally {
+      globalThis.RTCPeerConnection = OriginalRtc;
+      globalThis.MediaStream = OriginalMediaStream;
+    }
+  });
 });
