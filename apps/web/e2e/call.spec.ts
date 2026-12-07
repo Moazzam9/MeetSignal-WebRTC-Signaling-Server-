@@ -537,15 +537,14 @@ test.describe('MeetSignal Stage 5E Waiting Room Admission E2E', () => {
       await expect(waitingHeading).toBeVisible();
       await expect(admitPage.getByRole('status')).toContainText('Waiting for the host to admit you');
       await expect(admitPage.getByText(/Peers/)).toHaveCount(0);
-      await assertNoHorizontalOverflow(admitPage, 'Waiting guest 1440px');
-      await admitPage.screenshot({
-        path: path.join(screenshotDir, 'waiting-room-guest-1440px.png'),
-        fullPage: false,
-      });
       for (const vp of VIEWPORTS) {
         await admitPage.setViewportSize({ width: vp.width, height: vp.height });
         await admitPage.waitForTimeout(150);
         await assertNoHorizontalOverflow(admitPage, `Waiting guest ${vp.name}`);
+        await admitPage.screenshot({
+          path: path.join(screenshotDir, `waiting-room-guest-${vp.name}.png`),
+          fullPage: false,
+        });
       }
       await admitPage.setViewportSize({ width: 1440, height: 900 });
 
@@ -562,10 +561,16 @@ test.describe('MeetSignal Stage 5E Waiting Room Admission E2E', () => {
       // 5. Host sees both waiting guests and admits one, denies the other
       await hostPage.getByRole('button', { name: 'Toggle participants panel' }).click();
       await expect(hostPage.getByText('2 people waiting')).toBeVisible();
-      await hostPage.screenshot({
-        path: path.join(screenshotDir, 'waiting-room-host-panel-1440px.png'),
-        fullPage: false,
-      });
+      for (const vp of VIEWPORTS) {
+        await hostPage.setViewportSize({ width: vp.width, height: vp.height });
+        await hostPage.waitForTimeout(150);
+        await assertNoHorizontalOverflow(hostPage, `Waiting host panel ${vp.name}`);
+        await hostPage.screenshot({
+          path: path.join(screenshotDir, `waiting-room-host-panel-${vp.name}.png`),
+          fullPage: false,
+        });
+      }
+      await hostPage.setViewportSize({ width: 1440, height: 900 });
 
       await hostPage.getByRole('button', { name: 'Admit Guest Carol' }).click();
       await expect(hostPage.getByText('1 person waiting')).toBeVisible();
