@@ -3,7 +3,6 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   ListIcon,
   MoonIcon,
-  PulseIcon,
   SignOutIcon,
   SunIcon,
   VideoCameraIcon,
@@ -70,10 +69,6 @@ export function AppHeader() {
             <Link to="/" className={navLinkClass(location.pathname === '/')}>
               <VideoCameraIcon size={16} aria-hidden="true" />
               <span>Lobby</span>
-            </Link>
-            <Link to="/status" className={navLinkClass(location.pathname === '/status')}>
-              <PulseIcon size={16} aria-hidden="true" />
-              <span>Status</span>
             </Link>
           </nav>
         </div>
@@ -156,10 +151,6 @@ export function AppHeader() {
               <Link to="/" className={navLinkClass(location.pathname === '/')}>
                 <VideoCameraIcon size={16} aria-hidden="true" />
                 <span>Lobby</span>
-              </Link>
-              <Link to="/status" className={navLinkClass(location.pathname === '/status')}>
-                <PulseIcon size={16} aria-hidden="true" />
-                <span>Status</span>
               </Link>
 
               <div className="my-2 border-t border-border" />
