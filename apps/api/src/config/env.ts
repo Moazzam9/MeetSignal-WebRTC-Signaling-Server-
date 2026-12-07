@@ -76,6 +76,12 @@ export const envSchema = z.object({
   STUN_URLS: z.string().trim().min(1).default('stun:stun.l.google.com:19302'),
   TURN_URLS: optionalCsvSchema,
   TURN_SECRET: optionalSecretSchema(16),
+  TURN_USERNAME: z
+    .string()
+    .trim()
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : undefined)),
+  TURN_CREDENTIAL: optionalSecretSchema(8),
   TURN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(600),
   METRICS_TOKEN: optionalSecretSchema(16),
   DEMO_MODE: booleanStringSchema(false),
@@ -113,6 +119,8 @@ export interface EnvConfig {
   STUN_URLS: string;
   TURN_URLS?: string | undefined;
   TURN_SECRET?: string | undefined;
+  TURN_USERNAME?: string | undefined;
+  TURN_CREDENTIAL?: string | undefined;
   TURN_TTL_SECONDS: number;
   METRICS_TOKEN?: string | undefined;
   DEMO_MODE: boolean;

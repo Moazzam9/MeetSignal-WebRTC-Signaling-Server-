@@ -15,6 +15,8 @@ export class TurnCredentialsService {
     const stunUrls = this.parseUrls(stunRaw);
     const turnRaw = this.configService.get('TURN_URLS', { infer: true });
     const turnSecret = this.configService.get('TURN_SECRET', { infer: true });
+    const turnUsername = this.configService.get('TURN_USERNAME', { infer: true });
+    const turnCredential = this.configService.get('TURN_CREDENTIAL', { infer: true });
     const ttlSeconds = this.configService.get('TURN_TTL_SECONDS', { infer: true });
 
     const iceServers: IceServerConfig[] = [];
@@ -26,9 +28,10 @@ export class TurnCredentialsService {
     const expiresAt = new Date(expiresAtUnix * 1000).toISOString();
 
     const turnUrls = turnRaw ? this.parseUrls(turnRaw) : [];
-    const turnConfigured = turnUrls.length > 0 && Boolean(turnSecret);
+    const hasStaticCredentials = Boolean(turnUsername && turnCredential);
+    const turnConfigured = turnUrls.length > 0 && (Boolean(turnSecret) || hasStaticCredentials);
 
-    if (turnConfigured && turnSecret) {
+    if (turnUrls.length > 0 && turnSecret) {
       const safeSubject = subjectId.replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 64) || 'peer';
       const username = `${String(expiresAtUnix)}:${safeSubject}`;
       const credential = createHmac('sha1', turnSecret).update(username).digest('base64');
@@ -37,6 +40,12 @@ export class TurnCredentialsService {
         urls: turnUrls.length === 1 ? (turnUrls[0] ?? '') : turnUrls,
         username,
         credential,
+      });
+    } else if (turnUrls.length > 0 && hasStaticCredentials) {
+      iceServers.push({
+        urls: turnUrls.length === 1 ? (turnUrls[0] ?? '') : turnUrls,
+        username: turnUsername ?? '',
+        credential: turnCredential ?? '',
       });
     }
 

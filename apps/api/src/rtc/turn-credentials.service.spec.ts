@@ -55,6 +55,27 @@ describe('TurnCredentialsService', () => {
     });
   });
 
+  it('issues static TURN credentials when TURN_USERNAME and TURN_CREDENTIAL are set', () => {
+    const service = createService({
+      TURN_URLS: 'turn:turn.metered.ca:80?transport=udp,turns:turn.metered.ca:443?transport=tcp',
+      TURN_USERNAME: '1736000000:static-user',
+      TURN_CREDENTIAL: 'static-turn-credential-value',
+    });
+
+    const issued = service.issueIceServers('user-carol', 1_700_000_000_000);
+
+    expect(issued.turnConfigured).toBe(true);
+    expect(issued.iceServers).toHaveLength(2);
+
+    const turnEntry = issued.iceServers[1];
+    expect(turnEntry?.username).toBe('1736000000:static-user');
+    expect(turnEntry?.credential).toBe('static-turn-credential-value');
+    expect(turnEntry?.urls).toEqual([
+      'turn:turn.metered.ca:80?transport=udp',
+      'turns:turn.metered.ca:443?transport=tcp',
+    ]);
+  });
+
   it('rejects expired TURN credentials', () => {
     const service = createService({
       TURN_URLS: 'turn:turn.meetsignal.test:3478',
