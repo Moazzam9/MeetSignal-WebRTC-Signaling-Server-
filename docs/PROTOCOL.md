@@ -1,4 +1,4 @@
-# MeetSignal Signaling Protocol (v1)
+﻿# MeetSignal Signaling Protocol (v1)
 
 Versioned WebRTC signaling protocol over Socket.IO (`v: 1`).
 
@@ -63,9 +63,11 @@ stateDiagram-v2
 
 ## 3. Authorization & Rate Limiting Rules
 
-- **Fail-closed room scoping:** Every event (`offer`, `answer`, `ice-candidate`, `leave`, `chat`, `chat-history`, `mute-state`, `kick`, `lock`) verifies the socket is currently `connected` in `payload.roomSlug`.
+- **Fail-closed room scoping:** Every event (`offer`, `answer`, `ice-candidate`, `leave`, `chat`, `chat-history`, `mute-state`, `kick`, `lock`, `admit`, `deny`, `admit-all`, `set-waiting-room`, `set-role`, `mute-request`, `mute-response`, `set-permissions`, `screen-share`) verifies the socket is currently `connected` in `payload.roomSlug`. A participant held in the **waiting room** is never `connected`, so it cannot signal, chat, or observe peers.
 - **Same-room peer targeting:** `offer`, `answer`, and `ice-candidate` verify `targetPeerId` belongs to an active peer in the **same** room (`targetPeerId !== sender.peerId`). Server overwrites/attaches authoritative `fromPeerId`.
-- **Host-only actions:** Only peers with `role: "HOST"` may emit `kick` or `lock`.
+- **Host-only actions:** Only peers with `role: "HOST"` may emit `lock`, `set-role`, `set-waiting-room`, `set-permissions`, or close the room via `POST /rooms/:slug/close`.
+- **Staff (host + moderator) actions:** `kick`, `admit`, `deny`, `admit-all`, and `mute-request` require `role: "HOST"` **or** `role: "MODERATOR"`. A moderator may only remove (`kick`) or mute-request a `PARTICIPANT`; the server rejects any attempt to remove the host, a moderator, or to change roles/waiting-room/permissions.
+- **Moderation is server-authoritative per event:** Admission, role assignment, blocks, locks, permissions, and room expiry are decided and persisted server-side; clients only render the resulting broadcast events.
 - **Per-socket throttling:** Fixed-window rate limiter (`SIGNALING_RATE_LIMIT_MAX` events per `SIGNALING_RATE_LIMIT_WINDOW_MS`, default `30` events / `5000ms`) emits `error` (`RATE_LIMITED`) when exceeded. `chat` additionally enforces a stricter 12 messages / 10000ms per-socket rate limit and a 1000-character message limit.
 
 ---
@@ -118,6 +120,8 @@ Failure Ack:
   }
 }
 ```
+
+The success Ack also carries the admission decision and room policy: `admission` (`"admitted" | "waiting"`), `waitingRoomEnabled`, `waitingPeers` (staff only), `locked`, and `permissions` (`{ chat, screenShare }`). When `admission` is `"waiting"` the Ack contains `peers: []`, `waitingPeers: []`, and empty `chatHistory` so a waiting guest learns nothing about the room. Joins into an expired room are rejected with `ROOM_CLOSED`; guest joins that exceed a link's `maxUses` are rejected with `INVITE_EXHAUSTED`.
 
 ### 4.2 `peer-joined` (Server → Room, excluding joining socket)
 
@@ -348,7 +352,132 @@ Emitted to all active sockets in the room when the host closes the room via `POS
 }
 ```
 
-Error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INVALID_PAYLOAD`, `UNSUPPORTED_VERSION`, `NOT_IN_ROOM`, `ROOM_NOT_FOUND`, `ROOM_CLOSED`, `ROOM_LOCKED`, `ROOM_FULL`, `INVALID_PASSCODE`, `INVALID_TARGET`, `RATE_LIMITED`, `DUPLICATE_SESSION`, `KICKED`.
+Error codes: `UNAUTHORIZED`, `FORBIDDEN`, `INVALID_PAYLOAD`, `UNSUPPORTED_VERSION`, `NOT_IN_ROOM`, `ROOM_NOT_FOUND`, `ROOM_CLOSED`, `ROOM_LOCKED`, `ROOM_FULL`, `INVALID_PASSCODE`, `INVALID_TARGET`, `RATE_LIMITED`, `DUPLICATE_SESSION`, `KICKED`, `WAITING_DENIED`, `INVITE_EXHAUSTED`.
+
+---
+
+### 4.14 Waiting Room Admission (Stage 5E)
+
+When `waitingRoomEnabled` is `true`, any arriving non-host, non-moderator is held in a server-side lobby instead of becoming a room member. Waiting sockets join **no** Socket.IO room, receive no `peer-joined`/`peer-left`/`chat`/`mute-state` traffic, and cannot relay `offer`/`answer`/`ice-candidate`, `chat`, or `chat-history` (each of those rejects with `NOT_IN_ROOM`).
+
+#### `waiting-updated` (Server → Staff Sockets)
+
+Broadcast to the host and moderators whenever the wait queue changes (arrival, disconnect, admit, deny, waiting-room toggle):
+
+```json
+{
+  "v": 1,
+  "roomSlug": "abc123xy",
+  "waitingPeers": [
+    {
+      "peerId": "peer_77c1...",
+      "displayName": "Guest Carol",
+      "role": "PARTICIPANT",
+      "guest": true,
+      "audioMuted": false,
+      "videoMuted": false,
+      "state": "waiting"
+    }
+  ],
+  "waitingRoomEnabled": true
+}
+```
+
+#### `admit` (Staff → Server) / `admit-all` (Staff → Server)
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "targetPeerId": "peer_77c1..." }
+```
+
+```json
+{ "v": 1, "roomSlug": "abc123xy" }
+```
+
+Server adds the target socket(s) to the room runtime, emits `admitted` to each admitted socket with sender param `admission: "admitted"`, broadcasts `peer-joined` to the remaining room, and re-broadcasts `waiting-updated`. `admit`/`admit-all` are restricted to staff; a non-host/non-moderator receives `FORBIDDEN`.
+
+#### `admitted` (Server → Admitted Socket)
+
+```json
+{
+  "v": 1,
+  "roomSlug": "abc123xy",
+  "self": { "peerId": "peer_77c1...", "displayName": "Guest Carol", "role": "PARTICIPANT", "guest": true, "audioMuted": false, "videoMuted": false, "state": "connected" },
+  "peers": [],
+  "locked": false,
+  "chatHistory": [],
+  "permissions": { "chat": "EVERYONE", "screenShare": "EVERYONE" }
+}
+```
+
+#### `deny` (Staff → Server) / `denied` (Server → Denied Socket)
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "targetPeerId": "peer_77c1...", "reason": "optional" }
+```
+
+The denied socket receives `denied`, is removed from the room, and disconnected (`error` code `WAITING_DENIED` is available for clients that prefer it).
+
+#### `set-waiting-room` (Host → Server → Staff)
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "enabled": true }
+```
+
+Host-only. Persisted to PostgreSQL. Enabling the waiting room **admits nobody retroactively**; disabling it flushes the queue into the room and emits `admitted` + `peer-joined` for each.
+
+---
+
+### 4.15 Moderator Role & Participant Management (Stage 5E)
+
+#### `set-role` (Host → Server → Room) → `role-changed`
+
+Host promotes/demotes a participant. Moderator roles persist in `room_members` and are restored on rejoin.
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "targetPeerId": "peer_aa11...", "role": "MODERATOR" }
+```
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "peerId": "peer_aa11...", "role": "MODERATOR", "byPeerId": "peer_9f8a..." }
+```
+
+`role` is `"MODERATOR" | "PARTICIPANT"`. Rejected with `FORBIDDEN` for non-hosts and for attempts to change the host role (`INVALID_TARGET`/`FORBIDDEN`).
+
+#### `mute-request` (Staff → Target) → `mute-response` (Target → Room)
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "targetPeerId": "peer_1a2b..." }
+```
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "targetPeerId": "peer_1a2b...", "byPeerId": "peer_9f8a...", "byName": "Alice" }
+```
+
+The target must **accept**; the server never force-mutes:
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "accepted": true }
+```
+
+#### `set-permissions` (Host → Server → Room) → `permissions-changed`
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "chat": "STAFF", "screenShare": "EVERYONE" }
+```
+
+```json
+{ "v": 1, "roomSlug": "abc123xy", "chat": "STAFF", "screenShare": "EVERYONE", "byPeerId": "peer_9f8a..." }
+```
+
+`chat`/`screenShare` are `"EVERYONE" | "STAFF"`. Host-only, persisted to PostgreSQL. Non-staff `chat` is rejected server-side; `screen-share` is gated by the same permission.
+
+---
+
+### 4.16 Invite Expiry, Max-Uses & Room TTL (Stage 5E)
+
+- **Guest invite links** (`POST /rooms/:slug/invites`) carry a signed `jti`. Each redemption is recorded in `room_invites` (`uses` incremented). When a link declares `maxUses`, further redemptions with that `jti` are rejected with `INVITE_EXHAUSTED` — **even under a new `guestName`** — and this survives API restarts.
+- **Kicking a guest blocks the invite `jti`**; kicking a registered user blocks their `userId` (`room_blocks`). Blocked identities cannot rejoin under any new display name.
+- **Room TTL:** `POST /rooms` accepts an optional `expiresInSeconds` (300–604800). Expired rooms reject `join` with `ROOM_CLOSED`, and the periodic sweep evicts every active peer and waiter via the same `room-closed` eviction path used by REST close.
 
 ---
 

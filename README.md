@@ -116,3 +116,13 @@ npm run dev
 - **Adaptive Mesh Bitrate Control:** Hysteresis-protected `AdaptiveBitrateController` scales outbound video bitrate via `RTCRtpSender.setParameters()` (~1200 kbps 2 peers, ~500 kbps 3 peers, ~250 kbps 4 peers) and steps down/up cleanly under sustained packet loss or high RTT.
 - **Call Diagnostics & Hot-Plug Devices:** Per-peer diagnostics drawer (RTT, packet loss, jitter, bitrate, resolution, candidate type, ICE/connection state) with downloadable JSON snapshot; `devicechange` hot-plug refresh, live `replaceTrack` mic/camera switching without renegotiation, and speaker (`setSinkId`) selection with unsupported-browser fallback.
 - **Chat Convergence & Client Telemetry:** Live WebRTC DataChannel delivery combined with authorized, rate-limited bounded room chat history (`ROOM_CHAT_HISTORY_LIMIT = 50`) plus authenticated `POST /rtc/telemetry` reporting into Prometheus `meetsignal_client_webrtc_errors_total`.
+
+---
+
+## Room Governance, Waiting Room & Moderation Features
+
+- **Waiting Room (server-authoritative admission):** Optional per room (`waitingRoomEnabled`). Non-host arrivals are held in a lobby where they cannot signal, chat, or observe peers; hosts and moderators `admit`/`deny` individually or `admit-all`, and waiting visitors get a clear status surface (`WaitingLobbyView`) plus a denial screen.
+- **Moderator Role:** The host promotes/demotes participants via `set-role` (broadcast as `role-changed`). Moderators may admit, mute-request, and remove participants, but the server forbids closing the room, changing roles, changing permissions, or removing the host.
+- **Participant Management:** `kick` removes **and blocks** a participant — registered users are blocked by `userId`, guests by invite `jti` (`room_blocks`), so they cannot rejoin under a new display name. Mute is a **request** (`mute-request`/`mute-response`) the participant must accept. Per-room permissions gate who may `chat` and `screen-share` (`EVERYONE` vs `STAFF`).
+- **Persistent Room State:** Locked flag, waiting-room setting, chat/screen-share permissions, moderator roles (`room_members`), and the block list persist in PostgreSQL via migrations and survive restarts and empty-room sweeps.
+- **Invite Links & Room Expiry:** Guest invites carry a signed `jti` with an expiry and an optional `maxUses` cap enforced server-side (`INVITE_EXHAUSTED`); rooms accept an optional TTL (`expiresInSeconds`). Expired rooms reject joins with `ROOM_CLOSED` and evict active peers/waiters through the shared `room-closed` eviction path.

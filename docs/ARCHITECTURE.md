@@ -7,7 +7,7 @@ MeetSignal is a full-mesh WebRTC video-room platform (`<= 4` participants per ro
 ## High-Level Component Topology
 
 - **API & Signaling Service (`apps/api`):** NestJS + Express HTTP endpoints (`/auth`, `/rooms`, `/rtc/ice-servers`, `/rtc/telemetry`, `/health`, `/ready`, `/metrics`) plus Socket.IO WebSocket gateway (`SignalingGateway` / `SignalingService`) enforcing versioned `v: 1` signaling payloads, session state transitions (`connecting -> connected -> reconnecting -> closed`), bounded in-memory room chat history (`ROOM_CHAT_HISTORY_LIMIT = 50`), and room capacity caps (`MAX_ROOM_PARTICIPANTS = 4`).
-- **Persistence (`Prisma` + Neon PostgreSQL):** Durable storage for `User`, `RefreshToken` (token family rotation/revocation), `Room`, and `RoomMember`.
+- **Persistence (`Prisma` + Neon PostgreSQL):** Durable storage for `User`, `RefreshToken` (token family rotation/revocation), `Room` (including persisted `locked`, `waitingRoomEnabled`, `chatPermission`, `screenSharePermission`, and `expiresAt`), `RoomMember` (per-user `role`), `RoomBlock` (`userId`/`inviteJti`), and `RoomInvite` (`jti`, `maxUses`, `uses`, `expiresAt`).
 - **Web Client (`apps/web`):** React + Tailwind design-token UI layered cleanly over `SignalingClient` (Socket.IO transport with reconnect token refresh & offline handling), `WebRtcMeshManager` (Perfect Negotiation, ICE buffering, adaptive `RTCRtpSender` bitrate control, `replaceTrack` screen sharing & device switching, `setSinkId` output selection, remote track teardown handling, automatic/manual TURN relay fallback, `meetsignal-chat` DataChannel + server history convergence, `getStats()` diagnostics & quality scoring), and `useRoomCall`.
 - **Media Plane (P2P + External STUN/TURN):** Audio, video, screen share, and DataChannel text flow peer-to-peer between browsers using STUN and time-limited HMAC TURN credentials issued by `/rtc/ice-servers`; no media passes through the backend.
 
@@ -24,11 +24,35 @@ MeetSignal is a full-mesh WebRTC video-room platform (`<= 4` participants per ro
 
 ---
 
+## Database Schema Notes (Stage 5E)
+
+Stage 5E adds durable room-governance state. All changes ship as Prisma migrations (`apps/api/prisma/migrations`) that apply cleanly to a fresh database and to the existing one.
+
+| Migration | Change |
+| --------- | ------ |
+| `20261207120000_waiting_room` | `rooms.waitingRoomEnabled BOOLEAN NOT NULL DEFAULT false` |
+| `20261207130000_moderator_role` | `room_members.role` (`RoomRole` enum: `HOST`/`MODERATOR`/`PARTICIPANT`, default `PARTICIPANT`) |
+| `20261207140000_participant_management` | `room_blocks` table (`userId` / `inviteJti`, unique per room) + `rooms.chatPermission` / `rooms.screenSharePermission` (`RoomPermission`: `EVERYONE`/`STAFF`) |
+| `20261207150000_room_locked_state` | `rooms.locked BOOLEAN NOT NULL DEFAULT false` |
+| `20261207160000_room_expiry` | `rooms.expiresAt TIMESTAMP(3)` (nullable room TTL) |
+| `20261207170000_invite_max_uses` | `room_invites` table: `jti` (unique), `roomId`, `maxUses` (nullable), `uses` (default 0), `expiresAt`, `createdAt`, FK `roomId -> rooms(id) ON DELETE CASCADE` |
+
+Identity-keyed guarantees:
+
+- **Blocks** are keyed by `userId` (registered users) or `inviteJti` (guests) — **never** by the editable `guestName` — with `@@unique([roomId, userId])` and `@@unique([roomId, inviteJti])`.
+- **Invite usage** is tracked per `jti` in `room_invites.uses`, so `maxUses` caps and the resulting `INVITE_EXHAUSTED` rejection survive an API restart.
+- **Moderator roles** persist in `room_members.role` and are restored when a user rejoins.
+
+---
+
 ## Future Work (Remaining Deferred Items)
 
 - **Distributed multi-instance signaling state:** Move `SignalingService.rooms`, `socketToPeer`, `kickedKeys`, `locked`, atomic Lua `MAX_ROOM_PARTICIPANTS = 4` admission checks, bounded room chat history, and `SocketRateLimiter` sliding windows into Redis when `REDIS_URL` is configured.
 - **WS `join` DB latency tuning:** Remove synchronous DB `roomMember.upsert` blocking from the Socket.IO `join` path (run membership persistence asynchronously or coalesce via short-lived room metadata cache invalidated on `closeRoom`, targeting `< 50ms` p95 join latency vs. `736ms` measured under burst).
-- **Persistent host kick / lock state & guest kick evasion hardening:** Persist room lock and kicked user/invite identifiers in DB/Redis across empty-room sweeps and restarts, and key guest kicks beyond editable `guestName` (e.g., per-invite `jti` revocation or signed guest session IDs).
+- **Skipped Stage 5E optional items (deferred pending approval):**
+  - **Meeting history & analytics (item 6):** Persist `MeetingSession` / `MeetingParticipantSession` rows (join/leave timestamps, duration, role, disconnect reason, reconnect count) and build a host-only meeting-history page with per-meeting stats. Not implemented in this stage.
+  - **Audit log (item 7):** Append-only, host-viewable log of security-relevant actions (`kick`, `block`, `lock`, `admit`, role change, room close) recording actor, target, and time, storing no sensitive data. Not implemented in this stage.
+  - **Graceful drain (item 8):** On `SIGTERM`, notify active rooms with a typed server-draining event before shutdown. Not implemented in this stage.
 - **Remaining Prometheus instrumentation & cardinality guard:** Instrument `chat-history`, `mute-state`, `lock`, `kick`, and `leave` WS latency histograms in `SignalingGateway`, and normalize unmatched HTTP 404 paths in `app.setup.ts` to `'unmatched'` to prevent Prometheus series explosion.
 - **Transient peer presence broadcast & live coturn E2E:** Broadcast transient `reconnecting` / `resumed` peer states to room participants and run an automated CI E2E job against a live `coturn` relay container (`iceTransportPolicy: 'relay'`).
 - **Cross-origin & offer idempotency refinements:** Support optional cross-site `sameSite=none` refresh cookie flags when API and web use distinct domains, and add optional idempotency deduplication on duplicate SDP offers.
