@@ -339,13 +339,7 @@ export function createInMemoryPrisma(): PrismaService {
         }).length;
         return Promise.resolve(total);
       },
-      update: ({
-        where,
-        data,
-      }: {
-        where: { id: string };
-        data: Partial<StoredRoom>;
-      }) => {
+      update: ({ where, data }: { where: { id: string }; data: Partial<StoredRoom> }) => {
         const room = rooms.find((r) => r.id === where.id);
         if (!room) return Promise.resolve(null);
         Object.assign(room, data);
@@ -406,14 +400,9 @@ export function createInMemoryPrisma(): PrismaService {
       },
     },
     roomMember: {
-      findUnique: ({
-        where,
-      }: {
-        where: { roomId_userId: { roomId: string; userId: string } };
-      }) => {
+      findUnique: ({ where }: { where: { roomId_userId: { roomId: string; userId: string } } }) => {
         const found = members.find(
-          (m) =>
-            m.roomId === where.roomId_userId.roomId && m.userId === where.roomId_userId.userId,
+          (m) => m.roomId === where.roomId_userId.roomId && m.userId === where.roomId_userId.userId,
         );
         return Promise.resolve(found ? { role: found.role } : null);
       },
@@ -460,7 +449,10 @@ export function createInMemoryPrisma(): PrismaService {
         where,
         create,
       }: {
-        where: { roomId_userId?: { roomId: string; userId: string }; roomId_inviteJti?: { roomId: string; inviteJti: string } };
+        where: {
+          roomId_userId?: { roomId: string; userId: string };
+          roomId_inviteJti?: { roomId: string; inviteJti: string };
+        };
         update?: Record<string, never>;
         create: { roomId: string; userId?: string; inviteJti?: string };
       }) => {

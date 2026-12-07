@@ -7,11 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type {
-  AuthTokenResponse,
-  DemoConfigResponse,
-  UserSummary,
-} from '@meetsignal/shared';
+import type { AuthTokenResponse, DemoConfigResponse, UserSummary } from '@meetsignal/shared';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { EnvConfig } from '../config/env';
 import { DEMO_ACCOUNTS, type DemoAccountDefinition } from '../config/demo';

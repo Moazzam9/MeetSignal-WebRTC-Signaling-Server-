@@ -1081,7 +1081,10 @@ export class SignalingGateway
       roomSlug: result.roomSlug,
       peer: result.admitted.self,
     };
-    this.server.to(result.roomSlug).except(result.admittedSocketId).emit('peer-joined', joinedEvent);
+    this.server
+      .to(result.roomSlug)
+      .except(result.admittedSocketId)
+      .emit('peer-joined', joinedEvent);
   }
 
   private emitWaitingUpdated(roomSlug: string): void {

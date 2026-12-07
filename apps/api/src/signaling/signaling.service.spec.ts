@@ -115,9 +115,11 @@ describe('SignalingService waiting room', () => {
           waitingRoomEnabled,
           expiresAt: null,
         }),
-        update: jest.fn().mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) =>
-          Promise.resolve({ waitingRoomEnabled: data.waitingRoomEnabled }),
-        ),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) =>
+            Promise.resolve({ waitingRoomEnabled: data.waitingRoomEnabled }),
+          ),
       },
       roomMember: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -257,9 +259,9 @@ describe('SignalingService waiting room', () => {
     await service.setWaitingRoomEnabled('sock-host', 'wait-room', true);
     const waiter = await service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'wait-room' });
 
-    await expect(
-      service.admitPeer('sock-pat', 'wait-room', waiter.self.peerId),
-    ).rejects.toThrow('Only the host or a moderator can perform this action');
+    await expect(service.admitPeer('sock-pat', 'wait-room', waiter.self.peerId)).rejects.toThrow(
+      'Only the host or a moderator can perform this action',
+    );
     await expect(service.admitAll('sock-pat', 'wait-room')).rejects.toThrow(
       'Only the host or a moderator can perform this action',
     );
@@ -288,10 +290,12 @@ describe('SignalingService moderator role', () => {
             expiresAt: null,
           }),
         ),
-        update: jest.fn().mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) => {
-          state.waitingRoomEnabled = data.waitingRoomEnabled;
-          return Promise.resolve({ waitingRoomEnabled: state.waitingRoomEnabled });
-        }),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) => {
+            state.waitingRoomEnabled = data.waitingRoomEnabled;
+            return Promise.resolve({ waitingRoomEnabled: state.waitingRoomEnabled });
+          }),
       },
       roomMember: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -353,7 +357,9 @@ describe('SignalingService moderator role', () => {
     const { service } = createModeratorService();
     await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
     const modJoin = await service.joinRoom('sock-mod', modAIdentity, { roomSlug: 'mod-room' });
-    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, {
+      roomSlug: 'mod-room',
+    });
 
     const promoted = await service.setParticipantRole(
       'sock-host',
@@ -380,7 +386,9 @@ describe('SignalingService moderator role', () => {
   it('rejects role changes from anyone other than the host', async () => {
     const { service } = createModeratorService();
     await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
-    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, {
+      roomSlug: 'mod-room',
+    });
     await service.joinRoom('sock-mod', modAIdentity, { roomSlug: 'mod-room' });
 
     await expect(
@@ -398,7 +406,9 @@ describe('SignalingService moderator role', () => {
     const hostJoin = await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
     const modA = await service.joinRoom('sock-mod-a', modAIdentity, { roomSlug: 'mod-room' });
     const modB = await service.joinRoom('sock-mod-b', modBIdentity, { roomSlug: 'mod-room' });
-    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, {
+      roomSlug: 'mod-room',
+    });
 
     await service.setParticipantRole('sock-host', 'mod-room', modA.self.peerId, 'MODERATOR');
     await service.setParticipantRole('sock-host', 'mod-room', modB.self.peerId, 'MODERATOR');
@@ -409,14 +419,14 @@ describe('SignalingService moderator role', () => {
     ).rejects.toThrow('Only the host can change participant roles');
 
     // A moderator cannot remove the host.
-    await expect(
-      service.kickPeer('sock-mod-a', 'mod-room', hostJoin.self.peerId),
-    ).rejects.toThrow('The host cannot be removed');
+    await expect(service.kickPeer('sock-mod-a', 'mod-room', hostJoin.self.peerId)).rejects.toThrow(
+      'The host cannot be removed',
+    );
 
     // A moderator cannot remove another moderator.
-    await expect(
-      service.kickPeer('sock-mod-a', 'mod-room', modB.self.peerId),
-    ).rejects.toThrow('Moderators can only remove participants');
+    await expect(service.kickPeer('sock-mod-a', 'mod-room', modB.self.peerId)).rejects.toThrow(
+      'Moderators can only remove participants',
+    );
 
     // The host role cannot be changed (including self-demotion).
     await expect(
@@ -495,19 +505,20 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
             expiresAt: null,
           }),
         ),
-        update: jest
-          .fn()
-          .mockImplementation(
-            ({
-              data,
-            }: {
-              data: { chatPermission: 'EVERYONE' | 'STAFF'; screenSharePermission: 'EVERYONE' | 'STAFF' };
-            }) => {
-              state.chatPermission = data.chatPermission;
-              state.screenSharePermission = data.screenSharePermission;
-              return Promise.resolve(data);
-            },
-          ),
+        update: jest.fn().mockImplementation(
+          ({
+            data,
+          }: {
+            data: {
+              chatPermission: 'EVERYONE' | 'STAFF';
+              screenSharePermission: 'EVERYONE' | 'STAFF';
+            };
+          }) => {
+            state.chatPermission = data.chatPermission;
+            state.screenSharePermission = data.screenSharePermission;
+            return Promise.resolve(data);
+          },
+        ),
       },
       roomMember: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -595,9 +606,9 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
     await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
     const other = await service.joinRoom('sock-other', otherIdentity, { roomSlug: 'pm-room' });
 
-    await expect(
-      service.kickPeer('sock-pat', 'pm-room', other.self.peerId),
-    ).rejects.toThrow('Only the host or a moderator can perform this action');
+    await expect(service.kickPeer('sock-pat', 'pm-room', other.self.peerId)).rejects.toThrow(
+      'Only the host or a moderator can perform this action',
+    );
     expect(prisma.roomBlock.upsert).not.toHaveBeenCalled();
   });
 
@@ -804,9 +815,9 @@ describe('SignalingService persistent room state (locked, waiting room, moderato
     await first.service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'persist-room' });
 
     // Only the host may lock or unlock the room.
-    await expect(
-      first.service.setRoomLock('sock-guest', 'persist-room', true),
-    ).rejects.toThrow('Only the host can lock or unlock the room');
+    await expect(first.service.setRoomLock('sock-guest', 'persist-room', true)).rejects.toThrow(
+      'Only the host can lock or unlock the room',
+    );
     expect(first.prisma.room.update).not.toHaveBeenCalled();
 
     const locked = await first.service.setRoomLock('sock-host', 'persist-room', true);
@@ -863,7 +874,11 @@ describe('SignalingService persistent room state (locked, waiting room, moderato
     });
     expect(guest.admission).toBe('waiting');
 
-    const admitted = await second.service.admitPeer('sock-mod-2', 'persist-room', guest.self.peerId);
+    const admitted = await second.service.admitPeer(
+      'sock-mod-2',
+      'persist-room',
+      guest.self.peerId,
+    );
     expect(admitted.admitted.admission).toBe('admitted');
   });
 });
@@ -895,8 +910,10 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
     waitingRoomEnabled?: boolean;
     invite?: InviteState | null;
   }) {
-    const roomUpdates: Array<{ where: { id: string }; data: { status?: string; closedAt?: Date } }> =
-      [];
+    const roomUpdates: Array<{
+      where: { id: string };
+      data: { status?: string; closedAt?: Date };
+    }> = [];
     const prisma = {
       room: {
         findUnique: jest.fn().mockResolvedValue({
@@ -911,12 +928,14 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
           screenSharePermission: 'EVERYONE',
           expiresAt: options.expiresAt ?? null,
         }),
-        update: jest.fn().mockImplementation(
-          (args: { where: { id: string }; data: { status?: string; closedAt?: Date } }) => {
-            roomUpdates.push(args);
-            return Promise.resolve({});
-          },
-        ),
+        update: jest
+          .fn()
+          .mockImplementation(
+            (args: { where: { id: string }; data: { status?: string; closedAt?: Date } }) => {
+              roomUpdates.push(args);
+              return Promise.resolve({});
+            },
+          ),
       },
       roomMember: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -928,12 +947,14 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
       },
       roomInvite: {
         findUnique: jest.fn().mockImplementation(() => Promise.resolve(options.invite ?? null)),
-        update: jest.fn().mockImplementation(({ data }: { data: { uses?: { increment: number } } }) => {
-          if (options.invite && data.uses?.increment) {
-            options.invite.uses += data.uses.increment;
-          }
-          return Promise.resolve(options.invite ?? {});
-        }),
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: { data: { uses?: { increment: number } } }) => {
+            if (options.invite && data.uses?.increment) {
+              options.invite.uses += data.uses.increment;
+            }
+            return Promise.resolve(options.invite ?? {});
+          }),
       },
     };
 

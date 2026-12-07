@@ -40,15 +40,11 @@ test.describe('MeetSignal Stage 6 Demo Mode & Solo Preview', () => {
       await expect(hostPage.getByTestId('demo-preview-link')).toBeVisible();
 
       await hostPage.getByTestId('demo-signin-host').click();
-      await expect(
-        hostPage.getByRole('heading', { name: 'Create a New Room' }),
-      ).toBeVisible();
+      await expect(hostPage.getByRole('heading', { name: 'Create a New Room' })).toBeVisible();
 
       await guestPage.goto('/login');
       await guestPage.getByTestId('demo-signin-guest').click();
-      await expect(
-        guestPage.getByRole('heading', { name: 'Create a New Room' }),
-      ).toBeVisible();
+      await expect(guestPage.getByRole('heading', { name: 'Create a New Room' })).toBeVisible();
     } finally {
       await hostContext.close();
       await guestContext.close();
@@ -96,9 +92,7 @@ test.describe('MeetSignal Stage 6 Demo Mode & Solo Preview', () => {
       }
 
       await page.goto('/');
-      await expect(
-        page.getByRole('heading', { name: /Low-latency video rooms/i }),
-      ).toBeVisible();
+      await expect(page.getByRole('heading', { name: /Low-latency video rooms/i })).toBeVisible();
       for (const vp of VIEWPORTS) {
         await setViewport(page, vp);
         await page.screenshot({

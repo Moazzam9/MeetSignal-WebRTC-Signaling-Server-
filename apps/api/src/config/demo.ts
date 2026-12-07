@@ -13,9 +13,7 @@ export const DEMO_DEFAULT_PASSWORDS: Record<DemoAccountRole, string> = {
 };
 
 export type DemoPasswordEnvKey =
-  | 'DEMO_HOST_PASSWORD'
-  | 'DEMO_MODERATOR_PASSWORD'
-  | 'DEMO_GUEST_PASSWORD';
+  'DEMO_HOST_PASSWORD' | 'DEMO_MODERATOR_PASSWORD' | 'DEMO_GUEST_PASSWORD';
 
 export interface DemoAccountDefinition {
   role: DemoAccountRole;

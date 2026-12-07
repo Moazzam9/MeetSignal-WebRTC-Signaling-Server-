@@ -202,7 +202,12 @@ export function CallRoomView({
           className="mx-auto mt-3 flex w-full max-w-7xl items-center gap-2 px-4 sm:px-6"
         >
           <div className="flex w-full items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-4 py-2.5 text-sm text-foreground">
-            <InfoIcon size={18} weight="fill" className="shrink-0 text-primary" aria-hidden="true" />
+            <InfoIcon
+              size={18}
+              weight="fill"
+              className="shrink-0 text-primary"
+              aria-hidden="true"
+            />
             <span>{previewNotice}</span>
           </div>
         </div>
@@ -655,7 +660,8 @@ export function CallRoomView({
                 <ul className="space-y-2.5">
                   {[selfPeer, ...callState.peers].map((p) => {
                     const isSelf = p.peerId === selfPeer.peerId;
-                    const canManageRole = isHost && !isSelf && p.role !== 'HOST' && Boolean(onSetRole);
+                    const canManageRole =
+                      isHost && !isSelf && p.role !== 'HOST' && Boolean(onSetRole);
                     const canKick =
                       !isSelf &&
                       p.role !== 'HOST' &&
@@ -793,7 +799,9 @@ export function CallRoomView({
                             <span>Screen share</span>
                           </span>
                           <span className="font-mono text-xs text-muted-foreground">
-                            {callState.permissions.screenShare === 'STAFF' ? 'Staff only' : 'Everyone'}
+                            {callState.permissions.screenShare === 'STAFF'
+                              ? 'Staff only'
+                              : 'Everyone'}
                           </span>
                         </button>
                       </div>

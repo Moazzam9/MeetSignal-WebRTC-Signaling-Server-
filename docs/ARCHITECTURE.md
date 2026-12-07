@@ -28,14 +28,14 @@ MeetSignal is a full-mesh WebRTC video-room platform (`<= 4` participants per ro
 
 Stage 5E adds durable room-governance state. All changes ship as Prisma migrations (`apps/api/prisma/migrations`) that apply cleanly to a fresh database and to the existing one.
 
-| Migration | Change |
-| --------- | ------ |
-| `20261207120000_waiting_room` | `rooms.waitingRoomEnabled BOOLEAN NOT NULL DEFAULT false` |
-| `20261207130000_moderator_role` | `room_members.role` (`RoomRole` enum: `HOST`/`MODERATOR`/`PARTICIPANT`, default `PARTICIPANT`) |
-| `20261207140000_participant_management` | `room_blocks` table (`userId` / `inviteJti`, unique per room) + `rooms.chatPermission` / `rooms.screenSharePermission` (`RoomPermission`: `EVERYONE`/`STAFF`) |
-| `20261207150000_room_locked_state` | `rooms.locked BOOLEAN NOT NULL DEFAULT false` |
-| `20261207160000_room_expiry` | `rooms.expiresAt TIMESTAMP(3)` (nullable room TTL) |
-| `20261207170000_invite_max_uses` | `room_invites` table: `jti` (unique), `roomId`, `maxUses` (nullable), `uses` (default 0), `expiresAt`, `createdAt`, FK `roomId -> rooms(id) ON DELETE CASCADE` |
+| Migration                               | Change                                                                                                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `20261207120000_waiting_room`           | `rooms.waitingRoomEnabled BOOLEAN NOT NULL DEFAULT false`                                                                                                      |
+| `20261207130000_moderator_role`         | `room_members.role` (`RoomRole` enum: `HOST`/`MODERATOR`/`PARTICIPANT`, default `PARTICIPANT`)                                                                 |
+| `20261207140000_participant_management` | `room_blocks` table (`userId` / `inviteJti`, unique per room) + `rooms.chatPermission` / `rooms.screenSharePermission` (`RoomPermission`: `EVERYONE`/`STAFF`)  |
+| `20261207150000_room_locked_state`      | `rooms.locked BOOLEAN NOT NULL DEFAULT false`                                                                                                                  |
+| `20261207160000_room_expiry`            | `rooms.expiresAt TIMESTAMP(3)` (nullable room TTL)                                                                                                             |
+| `20261207170000_invite_max_uses`        | `room_invites` table: `jti` (unique), `roomId`, `maxUses` (nullable), `uses` (default 0), `expiresAt`, `createdAt`, FK `roomId -> rooms(id) ON DELETE CASCADE` |
 
 Identity-keyed guarantees:
 

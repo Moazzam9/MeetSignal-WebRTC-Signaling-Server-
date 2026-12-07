@@ -619,7 +619,10 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('FORBIDDEN', 'The host cannot be asked to mute');
     }
     if (actor.role === 'MODERATOR' && target.role !== 'PARTICIPANT') {
-      throw new SignalingDomainError('FORBIDDEN', 'Moderators can only request mutes from participants');
+      throw new SignalingDomainError(
+        'FORBIDDEN',
+        'Moderators can only request mutes from participants',
+      );
     }
 
     return {
@@ -954,7 +957,11 @@ export class SignalingService implements OnModuleInit {
     return { roomSlug: room.slug, enabled, admitted };
   }
 
-  async admitPeer(socketId: string, roomSlug: string, targetPeerId: string): Promise<AdmitPeerResult> {
+  async admitPeer(
+    socketId: string,
+    roomSlug: string,
+    targetPeerId: string,
+  ): Promise<AdmitPeerResult> {
     this.assertStaffPeer(socketId, roomSlug);
     const room = this.rooms.get(roomSlug);
     const waiting = room?.waitingByPeerId.get(targetPeerId);
@@ -1061,10 +1068,7 @@ export class SignalingService implements OnModuleInit {
     return created;
   }
 
-  private async resolveJoinRole(
-    room: RoomRuntime,
-    identity: HandshakeIdentity,
-  ): Promise<RoomRole> {
+  private async resolveJoinRole(room: RoomRuntime, identity: HandshakeIdentity): Promise<RoomRole> {
     if (identity.kind === 'guest') {
       return 'PARTICIPANT';
     }

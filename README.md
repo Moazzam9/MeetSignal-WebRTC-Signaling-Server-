@@ -139,11 +139,11 @@ MeetSignal ships a recruiter-friendly demo so a first-time visitor can explore t
 
 - **Demo accounts** (passwords come from env vars; the defaults below are **local-only**):
 
-  | Role       | Email                           | Default password     | Env override              |
-  | ---------- | ------------------------------- | -------------------- | ------------------------- |
-  | Host       | `demo-host@meetsignal.dev`      | `Demo-Host-2026`     | `DEMO_HOST_PASSWORD`      |
-  | Moderator  | `demo-moderator@meetsignal.dev` | `Demo-Mod-2026`      | `DEMO_MODERATOR_PASSWORD` |
-  | Guest      | `demo-guest@meetsignal.dev`     | `Demo-Guest-2026`    | `DEMO_GUEST_PASSWORD`     |
+  | Role      | Email                           | Default password  | Env override              |
+  | --------- | ------------------------------- | ----------------- | ------------------------- |
+  | Host      | `demo-host@meetsignal.dev`      | `Demo-Host-2026`  | `DEMO_HOST_PASSWORD`      |
+  | Moderator | `demo-moderator@meetsignal.dev` | `Demo-Mod-2026`   | `DEMO_MODERATOR_PASSWORD` |
+  | Guest     | `demo-guest@meetsignal.dev`     | `Demo-Guest-2026` | `DEMO_GUEST_PASSWORD`     |
 
 - **Seeded rooms** (protected — demo users cannot close, delete, or modify them):
   `demo-open-room` (open), `demo-waiting-room` (waiting room enabled), and
@@ -167,8 +167,8 @@ Demo accounts cannot change their password, email, or delete their account.
 
 **Preview the call experience** (also on the signed-out lobby) opens the real
 in-call UI with your own camera — mute, camera toggle, screen share, device
-switching, and layout all work — labeled *"Preview: no one else is in this
-room"*. It never creates a room and never touches signaling. If camera or
+switching, and layout all work — labeled _"Preview: no one else is in this
+room"_. It never creates a room and never touches signaling. If camera or
 microphone permission is denied, a graceful notice is shown instead.
 
 ### Try it with two tabs

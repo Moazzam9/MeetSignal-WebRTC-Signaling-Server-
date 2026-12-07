@@ -449,7 +449,9 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private isRoomExpired(room: { status: RoomStatus; expiresAt: Date | null }): boolean {
-    return room.status === 'OPEN' && room.expiresAt !== null && room.expiresAt.getTime() <= Date.now();
+    return (
+      room.status === 'OPEN' && room.expiresAt !== null && room.expiresAt.getTime() <= Date.now()
+    );
   }
 
   private generateSlug(): string {

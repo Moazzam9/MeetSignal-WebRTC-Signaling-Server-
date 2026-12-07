@@ -179,11 +179,7 @@ export function PreviewPage() {
 
   const switchVideoInput = useCallback(async (deviceId: string) => {
     try {
-      const track = await captureSingleTrack(
-        'video',
-        deviceId,
-        !videoMutedRef.current,
-      );
+      const track = await captureSingleTrack('video', deviceId, !videoMutedRef.current);
       if (!track) return;
       const existing = streamRef.current;
       const keptAudio = existing ? existing.getAudioTracks() : [];

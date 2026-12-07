@@ -27,7 +27,8 @@ import {
   WebRtcMeshManager,
 } from '../rtc/webrtc-mesh';
 
-export type CallPhase = 'pre-join' | 'joining' | 'waiting' | 'in-call' | 'left' | 'kicked' | 'denied';
+export type CallPhase =
+  'pre-join' | 'joining' | 'waiting' | 'in-call' | 'left' | 'kicked' | 'denied';
 export type SignalingConnectionStatus = 'connected' | 'reconnecting' | 'lost';
 
 export interface RoomCallState {

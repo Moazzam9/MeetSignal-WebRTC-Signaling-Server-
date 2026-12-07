@@ -689,7 +689,10 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     expect((await permAbuseErr).code).toBe('FORBIDDEN');
 
     // Host sets STAFF-only permissions; every peer sees permissions-changed.
-    const permChanged = onceEvent<{ chat: string; screenShare: string }>(sPeer, 'permissions-changed');
+    const permChanged = onceEvent<{ chat: string; screenShare: string }>(
+      sPeer,
+      'permissions-changed',
+    );
     const permAck = (await sHost.emitWithAck('set-permissions', {
       v: 1,
       roomSlug: room.slug,
@@ -775,7 +778,9 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
       .expect(201);
     const inviteToken = (inviteRes.body as RoomInviteResponse).inviteToken;
 
-    const guestSock = trackSocket(await connectSocket(baseUrl, { inviteToken, guestName: 'Guest One' }));
+    const guestSock = trackSocket(
+      await connectSocket(baseUrl, { inviteToken, guestName: 'Guest One' }),
+    );
     const guestJoin = (await guestSock.emitWithAck('join', {
       v: 1,
       roomSlug: room.slug,

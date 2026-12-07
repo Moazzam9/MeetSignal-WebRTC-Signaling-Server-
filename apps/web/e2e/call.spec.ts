@@ -535,7 +535,9 @@ test.describe('MeetSignal Stage 5E Waiting Room Admission E2E', () => {
         name: 'Waiting to join Stage 5E Waiting Room',
       });
       await expect(waitingHeading).toBeVisible();
-      await expect(admitPage.getByRole('status')).toContainText('Waiting for the host to admit you');
+      await expect(admitPage.getByRole('status')).toContainText(
+        'Waiting for the host to admit you',
+      );
       await expect(admitPage.getByText(/Peers/)).toHaveCount(0);
       for (const vp of VIEWPORTS) {
         await admitPage.setViewportSize({ width: vp.width, height: vp.height });

@@ -149,20 +149,12 @@ describe('RoomsService', () => {
             return Promise.resolve(total);
           },
         ),
-        update: jest.fn(
-          ({
-            where,
-            data,
-          }: {
-            where: { id: string };
-            data: Partial<MockRoom>;
-          }) => {
-            const room = rooms.find((r) => r.id === where.id);
-            if (!room) return Promise.resolve(null);
-            Object.assign(room, data);
-            return Promise.resolve(room);
-          },
-        ),
+        update: jest.fn(({ where, data }: { where: { id: string }; data: Partial<MockRoom> }) => {
+          const room = rooms.find((r) => r.id === where.id);
+          if (!room) return Promise.resolve(null);
+          Object.assign(room, data);
+          return Promise.resolve(room);
+        }),
         updateMany: jest.fn(
           ({
             where,
@@ -173,7 +165,10 @@ describe('RoomsService', () => {
           }) => {
             let count = 0;
             for (const room of rooms) {
-              if (where.id.in.includes(room.id) && (where.status === undefined || room.status === where.status)) {
+              if (
+                where.id.in.includes(room.id) &&
+                (where.status === undefined || room.status === where.status)
+              ) {
                 Object.assign(room, data);
                 count++;
               }

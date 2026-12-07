@@ -245,7 +245,12 @@ export function LoginPage() {
           className="mt-5 rounded-xl border border-border bg-card p-6 shadow-md sm:p-8"
         >
           <div className="flex items-center gap-2">
-            <UsersThreeIcon size={20} weight="duotone" className="text-primary" aria-hidden="true" />
+            <UsersThreeIcon
+              size={20}
+              weight="duotone"
+              className="text-primary"
+              aria-hidden="true"
+            />
             <h2 className="text-lg font-bold tracking-tight text-foreground">Demo credentials</h2>
           </div>
           <p className="mt-1.5 text-sm text-muted-foreground">
@@ -254,10 +259,7 @@ export function LoginPage() {
 
           <ul className="mt-4 space-y-3">
             {demoConfig.accounts.map((account) => (
-              <li
-                key={account.role}
-                className="rounded-lg border border-border bg-muted/40 p-3.5"
-              >
+              <li key={account.role} className="rounded-lg border border-border bg-muted/40 p-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-0.5">
                     <p className="text-sm font-semibold text-foreground">{account.label}</p>

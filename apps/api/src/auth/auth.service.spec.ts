@@ -53,7 +53,11 @@ describe('AuthService', () => {
           return Promise.resolve(found ?? null);
         }),
         create: jest.fn(
-          ({ data }: { data: { email: string; displayName: string; passwordHash: string; isDemo?: boolean } }) => {
+          ({
+            data,
+          }: {
+            data: { email: string; displayName: string; passwordHash: string; isDemo?: boolean };
+          }) => {
             const created: MockUser = {
               id: `user-${String(users.length + 1)}`,
               email: data.email,
@@ -66,14 +70,12 @@ describe('AuthService', () => {
             return Promise.resolve(created);
           },
         ),
-        update: jest.fn(
-          ({ where, data }: { where: { id: string }; data: Partial<MockUser> }) => {
-            const user = users.find((u) => u.id === where.id);
-            if (!user) return Promise.resolve(null);
-            Object.assign(user, data);
-            return Promise.resolve(user);
-          },
-        ),
+        update: jest.fn(({ where, data }: { where: { id: string }; data: Partial<MockUser> }) => {
+          const user = users.find((u) => u.id === where.id);
+          if (!user) return Promise.resolve(null);
+          Object.assign(user, data);
+          return Promise.resolve(user);
+        }),
         delete: jest.fn(({ where }: { where: { id: string } }) => {
           const index = users.findIndex((u) => u.id === where.id);
           if (index === -1) return Promise.resolve(null);
@@ -287,7 +289,10 @@ describe('AuthService', () => {
     it('forbids demo accounts from changing their email', async () => {
       const demo = await seedDemoUser();
       await expect(
-        service.updateProfile(demo.id, makeDto(UpdateProfileDto, { email: 'newemail@example.com' })),
+        service.updateProfile(
+          demo.id,
+          makeDto(UpdateProfileDto, { email: 'newemail@example.com' }),
+        ),
       ).rejects.toThrow(ForbiddenException);
     });
 
