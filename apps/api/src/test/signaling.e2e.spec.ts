@@ -134,7 +134,7 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
   async function registerAndCreateRoom(
     email: string,
     displayName: string,
-    options?: { passcode?: string; waitingRoomEnabled?: boolean },
+    options?: { passcode?: string; waitingRoomEnabled?: boolean; expiresInSeconds?: number },
   ): Promise<{ token: string; room: RoomSummary }> {
     const regRes = await request(httpServer)
       .post('/auth/register')
@@ -149,6 +149,7 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
         title: `${displayName}'s Room`,
         ...(options?.passcode ? { passcode: options.passcode } : {}),
         ...(options?.waitingRoomEnabled ? { waitingRoomEnabled: true } : {}),
+        ...(options?.expiresInSeconds ? { expiresInSeconds: options.expiresInSeconds } : {}),
       })
       .expect(201);
 
@@ -800,5 +801,93 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     })) as JoinAckPayload;
     expect(renamedAck.ok).toBe(false);
     expect((await renamedErr).code).toBe('KICKED');
+  });
+
+  it('enforces invite max-uses for guests, including under a brand-new guest name', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('mu-h@example.com', 'Host');
+    const inviteRes = await request(httpServer)
+      .post(`/rooms/${room.slug}/invites`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({ maxUses: 1 })
+      .expect(201);
+    const inviteToken = (inviteRes.body as RoomInviteResponse).inviteToken;
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    expect(
+      ((await sHost.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+
+    // First guest consumes the single allowed use.
+    const guestA = trackSocket(await connectSocket(baseUrl, { inviteToken, guestName: 'Guest A' }));
+    const ackA = (await guestA.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(ackA.ok).toBe(true);
+
+    // A second guest sharing the same invite link is refused.
+    const guestB = trackSocket(await connectSocket(baseUrl, { inviteToken, guestName: 'Guest B' }));
+    const errB = onceEvent<SignalingErrorEventPayload>(guestB, 'error');
+    const ackB = (await guestB.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(ackB.ok).toBe(false);
+    expect(ackB.error?.code).toBe('INVITE_EXHAUSTED');
+    expect((await errB).code).toBe('INVITE_EXHAUSTED');
+
+    // Re-joining under a different display name does not bypass the exhausted invite (keyed by jti).
+    const guestC = trackSocket(
+      await connectSocket(baseUrl, { inviteToken, guestName: 'Guest A Reloaded' }),
+    );
+    const errC = onceEvent<SignalingErrorEventPayload>(guestC, 'error');
+    const ackC = (await guestC.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(ackC.ok).toBe(false);
+    expect((await errC).code).toBe('INVITE_EXHAUSTED');
+  });
+
+  it('refuses joins to an expired room and sweeps active peers off the runtime', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('ttl-h@example.com', 'Host', {
+      expiresInSeconds: 300,
+    });
+    const peerToken = await registerUser('ttl-p@example.com', 'Peer');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const sPeer = trackSocket(await connectSocket(baseUrl, { token: peerToken }));
+
+    expect(
+      ((await sHost.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+    expect(
+      ((await sPeer.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload).ok,
+    ).toBe(true);
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(2);
+
+    // Simulate the optional room TTL elapsing and run the gateway's expiry sweep.
+    const cleaned = await signalingService.sweepExpiredRooms(Date.now() + 300_100);
+    expect(cleaned).toHaveLength(1);
+    expect(cleaned[0]?.roomSlug).toBe(room.slug);
+    expect([...(cleaned[0]?.socketIds ?? [])].sort()).toEqual([sHost.id, sPeer.id].sort());
+    expect(signalingService.getActiveRoomCount()).toBe(0);
+    expect(signalingService.getRoomPeerCount(room.slug)).toBe(0);
+
+    // Once expired, both REST and socket joins are refused with the closed-room error.
+    await request(httpServer)
+      .post(`/rooms/${room.slug}/join`)
+      .set('Authorization', `Bearer ${peerToken}`)
+      .send({})
+      .expect(409);
+
+    const lateSock = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const lateErr = onceEvent<SignalingErrorEventPayload>(lateSock, 'error');
+    const lateAck = (await lateSock.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(lateAck.ok).toBe(false);
+    expect((await lateErr).code).toBe('ROOM_CLOSED');
   });
 });

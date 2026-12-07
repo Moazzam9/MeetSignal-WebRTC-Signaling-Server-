@@ -126,7 +126,9 @@ export class SignalingGateway
 
     const intervalMs = this.configService.get('SIGNALING_CLEANUP_INTERVAL_MS', { infer: true });
     this.sweepTimer = setInterval(() => {
-      this.cleanupExpiredSessions();
+      this.cleanupExpiredSessions().catch((error: unknown) => {
+        this.logger.error({ err: error }, 'Expired session/room sweep failed');
+      });
     }, intervalMs);
     this.sweepTimer.unref();
   }
@@ -990,11 +992,8 @@ export class SignalingGateway
     });
   }
 
-  private cleanupExpiredSessions(): void {
+  private async cleanupExpiredSessions(): Promise<void> {
     const expired = this.signalingService.sweepExpiredSessions();
-    if (expired.length === 0) {
-      return;
-    }
     for (const entry of expired) {
       const socket = this.server.sockets.sockets.get(entry.socketId);
       if (socket) {
@@ -1011,7 +1010,28 @@ export class SignalingGateway
       };
       this.server.to(entry.roomSlug).emit('peer-left', leftPayload);
     }
-    this.syncRoomMetrics();
+
+    const expiredRooms = await this.signalingService.sweepExpiredRooms();
+    for (const room of expiredRooms) {
+      const payload: RoomClosedEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: room.roomSlug,
+        reason: 'room-closed',
+        closedAt: room.closedAt,
+      };
+      for (const socketId of room.socketIds) {
+        const socket = this.server.sockets.sockets.get(socketId);
+        if (socket) {
+          socket.emit('room-closed', payload);
+          await socket.leave(room.roomSlug);
+          socket.disconnect(true);
+        }
+      }
+    }
+
+    if (expired.length > 0 || expiredRooms.length > 0) {
+      this.syncRoomMetrics();
+    }
   }
 
   async evictRoomOnClose(roomSlug: string, closedAt: string): Promise<void> {

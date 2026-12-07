@@ -66,6 +66,7 @@ interface RoomRuntime {
   waitingRoomEnabled: boolean;
   chatPermission: RoomPermission;
   screenSharePermission: RoomPermission;
+  expiresAtMs: number | null;
   blockedKeys: Set<string>;
   blocksLoaded: boolean;
   peersByPeerId: Map<string, PeerSessionMachine>;
@@ -159,6 +160,12 @@ export interface ExpiredSessionCleanup {
   peerId: string;
   socketId: string;
   roomCleanedUp: boolean;
+}
+
+export interface ExpiredRoomCleanup {
+  roomSlug: string;
+  socketIds: string[];
+  closedAt: string;
 }
 
 @Injectable()
@@ -267,6 +274,7 @@ export class SignalingService implements OnModuleInit {
         locked: true,
         chatPermission: true,
         screenSharePermission: true,
+        expiresAt: true,
       },
     });
 
@@ -282,6 +290,10 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('ROOM_CLOSED', 'Room is closed');
     }
 
+    if (dbRoom.expiresAt !== null && dbRoom.expiresAt.getTime() <= Date.now()) {
+      throw new SignalingDomainError('ROOM_CLOSED', 'Room has expired');
+    }
+
     if (dbRoom.passcodeHash !== null) {
       if (!params.passcode) {
         throw new SignalingDomainError('INVALID_PASSCODE', 'Room passcode is required');
@@ -295,8 +307,9 @@ export class SignalingService implements OnModuleInit {
     const room = this.getOrCreateRoomRuntime(dbRoom);
     room.waitingRoomEnabled = dbRoom.waitingRoomEnabled;
     room.locked = dbRoom.locked;
-    room.chatPermission = dbRoom.chatPermission ?? 'EVERYONE';
-    room.screenSharePermission = dbRoom.screenSharePermission ?? 'EVERYONE';
+    room.expiresAtMs = dbRoom.expiresAt ? dbRoom.expiresAt.getTime() : null;
+    room.chatPermission = dbRoom.chatPermission;
+    room.screenSharePermission = dbRoom.screenSharePermission;
     await this.ensureBlocksLoaded(room);
     const participantKey = this.computeParticipantKey(identity);
 
@@ -361,6 +374,7 @@ export class SignalingService implements OnModuleInit {
 
     const mustWait = room.waitingRoomEnabled && !this.isStaffRole(role);
     if (mustWait) {
+      await this.consumeGuestInvite(room, identity);
       const waiting = this.addWaitingPeer(room, socketId, identity, participantKey);
       return {
         roomSlug: room.slug,
@@ -383,6 +397,7 @@ export class SignalingService implements OnModuleInit {
       );
     }
 
+    await this.consumeGuestInvite(room, identity);
     const session = this.admitIdentityToRoom(room, socketId, identity, participantKey, role);
     if (identity.kind === 'user') {
       await this.persistRoomMembership(dbRoom.id, identity.userId, role);
@@ -824,6 +839,39 @@ export class SignalingService implements OnModuleInit {
     return cleaned;
   }
 
+  async sweepExpiredRooms(nowMs = Date.now()): Promise<ExpiredRoomCleanup[]> {
+    const cleaned: ExpiredRoomCleanup[] = [];
+
+    for (const room of [...this.rooms.values()]) {
+      if (room.expiresAtMs === null || room.expiresAtMs > nowMs) {
+        continue;
+      }
+
+      const socketIds: string[] = [];
+      for (const waiting of [...room.waitingByPeerId.values()]) {
+        socketIds.push(waiting.socketId);
+        this.removeWaitingPeer(room, waiting);
+      }
+      for (const peer of [...room.peersByPeerId.values()]) {
+        socketIds.push(peer.socketId);
+        peer.markClosed();
+        this.removePeerFromRoom(room, peer);
+      }
+      this.rooms.delete(room.slug);
+
+      const closedAt = new Date(nowMs);
+      await this.prisma.room.update({
+        where: { id: room.roomId },
+        data: { status: 'CLOSED', closedAt },
+      });
+
+      this.logger.log({ roomSlug: room.slug }, 'Evicted expired signaling room');
+      cleaned.push({ roomSlug: room.slug, socketIds, closedAt: closedAt.toISOString() });
+    }
+
+    return cleaned;
+  }
+
   getActiveRoomCount(): number {
     return this.rooms.size;
   }
@@ -985,6 +1033,7 @@ export class SignalingService implements OnModuleInit {
     locked?: boolean;
     chatPermission?: RoomPermission;
     screenSharePermission?: RoomPermission;
+    expiresAt?: Date | null;
   }): RoomRuntime {
     const existing = this.rooms.get(dbRoom.slug);
     if (existing) {
@@ -999,6 +1048,7 @@ export class SignalingService implements OnModuleInit {
       waitingRoomEnabled: dbRoom.waitingRoomEnabled === true,
       chatPermission: dbRoom.chatPermission ?? 'EVERYONE',
       screenSharePermission: dbRoom.screenSharePermission ?? 'EVERYONE',
+      expiresAtMs: dbRoom.expiresAt ? dbRoom.expiresAt.getTime() : null,
       blockedKeys: new Set(),
       blocksLoaded: false,
       peersByPeerId: new Map(),
@@ -1267,6 +1317,30 @@ export class SignalingService implements OnModuleInit {
       where: { roomId_userId: { roomId, userId } },
       update: { role },
       create: { roomId, userId, role },
+    });
+  }
+
+  private async consumeGuestInvite(room: RoomRuntime, identity: HandshakeIdentity): Promise<void> {
+    if (identity.kind !== 'guest') {
+      return;
+    }
+    const invite = await this.prisma.roomInvite.findUnique({ where: { jti: identity.jti } });
+    if (!invite) {
+      // Invites minted before usage tracking (or otherwise unknown) remain unlimited.
+      return;
+    }
+    if (invite.roomId !== room.roomId) {
+      throw new SignalingDomainError('UNAUTHORIZED', 'Guest invite token does not match this room');
+    }
+    if (invite.maxUses !== null && invite.uses >= invite.maxUses) {
+      throw new SignalingDomainError(
+        'INVITE_EXHAUSTED',
+        'This invite link has reached its maximum number of uses',
+      );
+    }
+    await this.prisma.roomInvite.update({
+      where: { jti: identity.jti },
+      data: { uses: { increment: 1 } },
     });
   }
 

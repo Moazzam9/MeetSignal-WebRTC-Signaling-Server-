@@ -53,7 +53,8 @@ export type SignalingErrorCode =
   | 'RATE_LIMITED'
   | 'DUPLICATE_SESSION'
   | 'KICKED'
-  | 'WAITING_DENIED';
+  | 'WAITING_DENIED'
+  | 'INVITE_EXHAUSTED';
 
 export interface PeerInfo {
   peerId: string;

@@ -12,6 +12,7 @@ import type {
   RoomJoinInfo,
   RoomJoinResponse,
   RoomRole,
+  RoomStatus,
   RoomSummary,
 } from '@meetsignal/shared';
 import { randomBytes } from 'node:crypto';
@@ -35,6 +36,8 @@ export class RoomsService {
   async createRoom(user: AuthenticatedUser, dto: CreateRoomDto): Promise<RoomSummary> {
     const passcodeHash = dto.passcode ? await hashSecret(dto.passcode) : null;
     const slug = this.generateSlug();
+    const expiresAt =
+      dto.expiresInSeconds !== undefined ? new Date(Date.now() + dto.expiresInSeconds * 1000) : null;
 
     const room = await this.prisma.room.create({
       data: {
@@ -43,6 +46,7 @@ export class RoomsService {
         hostId: user.id,
         passcodeHash,
         waitingRoomEnabled: dto.waitingRoomEnabled === true,
+        expiresAt,
         members: {
           create: {
             userId: user.id,
@@ -69,6 +73,7 @@ export class RoomsService {
       hostDisplayName: room.host.displayName,
       createdAt: room.createdAt.toISOString(),
       closedAt: room.closedAt ? room.closedAt.toISOString() : null,
+      expiresAt: room.expiresAt ? room.expiresAt.toISOString() : null,
     };
   }
 
@@ -87,12 +92,13 @@ export class RoomsService {
     return rooms.map((room) => {
       const role: RoomRole =
         room.hostId === userId ? 'HOST' : (room.members[0]?.role ?? 'PARTICIPANT');
+      const expired = this.isRoomExpired(room);
 
       return {
         id: room.id,
         slug: room.slug,
         title: room.title,
-        status: room.status,
+        status: expired ? 'CLOSED' : room.status,
         requiresPasscode: room.passcodeHash !== null,
         waitingRoomEnabled: room.waitingRoomEnabled,
         role,
@@ -100,6 +106,7 @@ export class RoomsService {
         hostDisplayName: room.host.displayName,
         createdAt: room.createdAt.toISOString(),
         closedAt: room.closedAt ? room.closedAt.toISOString() : null,
+        expiresAt: room.expiresAt ? room.expiresAt.toISOString() : null,
       };
     });
   }
@@ -133,18 +140,20 @@ export class RoomsService {
 
     const callerRole: RoomRole =
       callerUser && room.hostId === callerUser.id ? 'HOST' : 'PARTICIPANT';
+    const expired = this.isRoomExpired(room);
 
     return {
       id: room.id,
       slug: room.slug,
       title: room.title,
-      status: room.status,
+      status: expired ? 'CLOSED' : room.status,
       requiresPasscode: room.passcodeHash !== null,
       waitingRoomEnabled: room.waitingRoomEnabled,
       hostDisplayName: room.host.displayName,
       callerRole,
       authMode: callerUser ? 'user' : 'guest_invite',
       createdAt: room.createdAt.toISOString(),
+      expiresAt: room.expiresAt ? room.expiresAt.toISOString() : null,
     };
   }
 
@@ -179,6 +188,10 @@ export class RoomsService {
 
     if (room.status === 'CLOSED') {
       throw new ConflictException('Room is closed');
+    }
+
+    if (this.isRoomExpired(room)) {
+      throw new ConflictException('Room has expired');
     }
 
     if (room.passcodeHash !== null) {
@@ -237,7 +250,7 @@ export class RoomsService {
   ): Promise<RoomInviteResponse> {
     const room = await this.prisma.room.findUnique({
       where: { slug },
-      select: { id: true, slug: true, hostId: true, status: true },
+      select: { id: true, slug: true, hostId: true, status: true, expiresAt: true },
     });
 
     if (!room) {
@@ -252,11 +265,24 @@ export class RoomsService {
       throw new ConflictException('Cannot create invites for a closed room');
     }
 
+    if (this.isRoomExpired(room)) {
+      throw new ConflictException('Cannot create invites for an expired room');
+    }
+
     const expiresInSeconds = dto.expiresInSeconds ?? 3600;
-    const { inviteToken, expiresAt } = this.inviteTokenService.signInvite({
+    const { inviteToken, expiresAt, jti } = this.inviteTokenService.signInvite({
       roomId: room.id,
       slug: room.slug,
       expiresInSeconds,
+    });
+
+    await this.prisma.roomInvite.create({
+      data: {
+        jti,
+        roomId: room.id,
+        maxUses: dto.maxUses ?? null,
+        expiresAt,
+      },
     });
 
     return {
@@ -306,7 +332,12 @@ export class RoomsService {
       hostDisplayName: updated.host.displayName,
       createdAt: updated.createdAt.toISOString(),
       closedAt: updated.closedAt ? updated.closedAt.toISOString() : null,
+      expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
     };
+  }
+
+  private isRoomExpired(room: { status: RoomStatus; expiresAt: Date | null }): boolean {
+    return room.status === 'OPEN' && room.expiresAt !== null && room.expiresAt.getTime() <= Date.now();
   }
 
   private generateSlug(): string {

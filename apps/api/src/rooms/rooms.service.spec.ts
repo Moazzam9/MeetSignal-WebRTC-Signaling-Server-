@@ -28,6 +28,7 @@ interface MockRoom {
   waitingRoomEnabled: boolean;
   createdAt: Date;
   closedAt: Date | null;
+  expiresAt: Date | null;
   host: { displayName: string };
 }
 
@@ -67,6 +68,7 @@ describe('RoomsService', () => {
               hostId: string;
               passcodeHash: string | null;
               waitingRoomEnabled?: boolean;
+              expiresAt?: Date | null;
               members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
             };
           }) => {
@@ -80,6 +82,7 @@ describe('RoomsService', () => {
               waitingRoomEnabled: data.waitingRoomEnabled === true,
               createdAt: new Date(),
               closedAt: null,
+              expiresAt: data.expiresAt ?? null,
               host: { displayName: host.displayName },
             };
             rooms.push(created);
@@ -146,6 +149,11 @@ describe('RoomsService', () => {
             members.push(created);
             return Promise.resolve(created);
           },
+        ),
+      },
+      roomInvite: {
+        create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
+          Promise.resolve({ id: 'invite-1', uses: 0, ...data }),
         ),
       },
     } as unknown as PrismaService;

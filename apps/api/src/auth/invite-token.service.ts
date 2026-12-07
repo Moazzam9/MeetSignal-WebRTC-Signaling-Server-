@@ -20,6 +20,7 @@ export class InviteTokenService {
   signInvite(params: { roomId: string; slug: string; expiresInSeconds: number }): {
     inviteToken: string;
     expiresAt: Date;
+    jti: string;
   } {
     const nowSec = Math.floor(Date.now() / 1000);
     const expSec = nowSec + params.expiresInSeconds;
@@ -38,6 +39,7 @@ export class InviteTokenService {
     return {
       inviteToken: `${encodedPayload}.${signature}`,
       expiresAt: new Date(expSec * 1000),
+      jti: payload.jti,
     };
   }
 

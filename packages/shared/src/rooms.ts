@@ -23,6 +23,7 @@ export interface RoomSummary {
   hostDisplayName: string;
   createdAt: string;
   closedAt: string | null;
+  expiresAt: string | null;
 }
 
 export interface RoomJoinInfo {
@@ -36,6 +37,7 @@ export interface RoomJoinInfo {
   callerRole: RoomRole;
   authMode: 'user' | 'guest_invite';
   createdAt: string;
+  expiresAt: string | null;
 }
 
 export interface RoomJoinResponse {

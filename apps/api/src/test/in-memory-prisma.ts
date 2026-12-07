@@ -36,6 +36,7 @@ interface StoredRoom {
   screenSharePermission: 'EVERYONE' | 'STAFF';
   createdAt: Date;
   closedAt: Date | null;
+  expiresAt: Date | null;
 }
 
 interface StoredRoomBlock {
@@ -43,6 +44,16 @@ interface StoredRoomBlock {
   roomId: string;
   userId: string | null;
   inviteJti: string | null;
+  createdAt: Date;
+}
+
+interface StoredRoomInvite {
+  id: string;
+  jti: string;
+  roomId: string;
+  maxUses: number | null;
+  uses: number;
+  expiresAt: Date;
   createdAt: Date;
 }
 
@@ -60,6 +71,7 @@ export function createInMemoryPrisma(): PrismaService {
   const rooms: StoredRoom[] = [];
   const members: StoredMember[] = [];
   const roomBlocks: StoredRoomBlock[] = [];
+  const roomInvites: StoredRoomInvite[] = [];
 
   const prisma = {
     ping: () => Promise.resolve({ status: 'up' as const, latencyMs: 1 }),
@@ -167,6 +179,7 @@ export function createInMemoryPrisma(): PrismaService {
           locked?: boolean;
           chatPermission?: 'EVERYONE' | 'STAFF';
           screenSharePermission?: 'EVERYONE' | 'STAFF';
+          expiresAt?: Date | null;
           members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
         };
       }) => {
@@ -184,6 +197,7 @@ export function createInMemoryPrisma(): PrismaService {
           screenSharePermission: data.screenSharePermission ?? 'EVERYONE',
           createdAt: now,
           closedAt: null,
+          expiresAt: data.expiresAt ?? null,
         };
         rooms.push(created);
         members.push({
@@ -328,6 +342,48 @@ export function createInMemoryPrisma(): PrismaService {
         };
         roomBlocks.push(created);
         return Promise.resolve(created);
+      },
+    },
+    roomInvite: {
+      create: ({
+        data,
+      }: {
+        data: {
+          jti: string;
+          roomId: string;
+          maxUses: number | null;
+          expiresAt: Date;
+        };
+      }) => {
+        const created: StoredRoomInvite = {
+          id: randomUUID(),
+          jti: data.jti,
+          roomId: data.roomId,
+          maxUses: data.maxUses,
+          uses: 0,
+          expiresAt: data.expiresAt,
+          createdAt: new Date(),
+        };
+        roomInvites.push(created);
+        return Promise.resolve(created);
+      },
+      findUnique: ({ where }: { where: { jti: string } }) => {
+        const found = roomInvites.find((invite) => invite.jti === where.jti);
+        return Promise.resolve(found ?? null);
+      },
+      update: ({
+        where,
+        data,
+      }: {
+        where: { jti: string };
+        data: { uses?: { increment: number } };
+      }) => {
+        const invite = roomInvites.find((entry) => entry.jti === where.jti);
+        if (!invite) return Promise.resolve(null);
+        if (data.uses?.increment) {
+          invite.uses += data.uses.increment;
+        }
+        return Promise.resolve(invite);
       },
     },
     $transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),

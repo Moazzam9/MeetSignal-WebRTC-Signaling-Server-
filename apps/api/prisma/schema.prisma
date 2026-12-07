@@ -77,12 +77,28 @@ model Room {
   screenSharePermission RoomPermission @default(EVERYONE)
   createdAt             DateTime       @default(now())
   closedAt              DateTime?
+  expiresAt             DateTime?
   host                  User           @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
   members               RoomMember[]
   blocks                RoomBlock[]
+  invites               RoomInvite[]
 
   @@index([hostId])
   @@map("rooms")
+}
+
+model RoomInvite {
+  id        String   @id @default(uuid())
+  jti       String   @unique
+  roomId    String
+  maxUses   Int?
+  uses      Int      @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId])
+  @@map("room_invites")
 }
 
 model RoomBlock {

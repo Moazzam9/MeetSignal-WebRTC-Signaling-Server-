@@ -57,6 +57,7 @@ describe('SignalingService boot warning (P0-1)', () => {
           status: 'OPEN',
           passcodeHash: null,
           waitingRoomEnabled: false,
+          expiresAt: null,
         }),
       },
       roomMember: {
@@ -66,6 +67,10 @@ describe('SignalingService boot warning (P0-1)', () => {
       roomBlock: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
       },
     } as unknown as PrismaService;
 
@@ -108,6 +113,7 @@ describe('SignalingService waiting room', () => {
           status: 'OPEN',
           passcodeHash: null,
           waitingRoomEnabled,
+          expiresAt: null,
         }),
         update: jest.fn().mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) =>
           Promise.resolve({ waitingRoomEnabled: data.waitingRoomEnabled }),
@@ -120,6 +126,10 @@ describe('SignalingService waiting room', () => {
       roomBlock: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
       },
     };
 
@@ -204,7 +214,7 @@ describe('SignalingService waiting room', () => {
     expect(service.listWaitingPeers('wait-room')).toHaveLength(0);
     expect(() => service.assertJoinedPeer('sock-b', 'wait-room')).toThrow();
 
-    const waiterC = await service.joinRoom('sock-c', participantIdentity, {
+    await service.joinRoom('sock-c', participantIdentity, {
       roomSlug: 'wait-room',
     });
     const waiterDIdentity = {
@@ -228,7 +238,7 @@ describe('SignalingService waiting room', () => {
     const { service, prisma } = createWaitingService(true);
     await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'wait-room' });
     await service.setWaitingRoomEnabled('sock-host', 'wait-room', true);
-    await service.leaveRoom('sock-host', 'wait-room');
+    service.leaveRoom('sock-host', 'wait-room');
     expect(service.getActiveRoomCount()).toBe(0);
 
     const hostJoin = await service.joinRoom('sock-host-2', hostIdentity, { roomSlug: 'wait-room' });
@@ -275,6 +285,7 @@ describe('SignalingService moderator role', () => {
             status: 'OPEN',
             passcodeHash: null,
             waitingRoomEnabled: state.waitingRoomEnabled,
+            expiresAt: null,
           }),
         ),
         update: jest.fn().mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) => {
@@ -289,6 +300,10 @@ describe('SignalingService moderator role', () => {
       roomBlock: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
       },
     };
 
@@ -477,6 +492,7 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
             waitingRoomEnabled: false,
             chatPermission: state.chatPermission,
             screenSharePermission: state.screenSharePermission,
+            expiresAt: null,
           }),
         ),
         update: jest
@@ -508,6 +524,10 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
             state.blocks.push(block);
             return Promise.resolve({});
           }),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
       },
     };
 
@@ -700,6 +720,7 @@ describe('SignalingService persistent room state (locked, waiting room, moderato
             locked: state.locked,
             chatPermission: 'EVERYONE',
             screenSharePermission: 'EVERYONE',
+            expiresAt: null,
           }),
         ),
         update: jest
@@ -739,6 +760,10 @@ describe('SignalingService persistent room state (locked, waiting room, moderato
       roomBlock: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
       },
     };
 
@@ -840,5 +865,178 @@ describe('SignalingService persistent room state (locked, waiting room, moderato
 
     const admitted = await second.service.admitPeer('sock-mod-2', 'persist-room', guest.self.peerId);
     expect(admitted.admitted.admission).toBe('admitted');
+  });
+});
+
+describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => {
+  interface InviteState {
+    jti: string;
+    roomId: string;
+    maxUses: number | null;
+    uses: number;
+  }
+
+  const hostIdentity = {
+    kind: 'user' as const,
+    userId: 'host-1',
+    email: 'host@example.com',
+    displayName: 'Host',
+  };
+  const guestIdentity = {
+    kind: 'guest' as const,
+    roomId: 'room-life',
+    slug: 'life-room',
+    guestName: 'Guest One',
+    jti: 'invite-jti-1',
+  };
+
+  function createLifecycleService(options: {
+    expiresAt?: Date | null;
+    waitingRoomEnabled?: boolean;
+    invite?: InviteState | null;
+  }) {
+    const roomUpdates: Array<{ where: { id: string }; data: { status?: string; closedAt?: Date } }> =
+      [];
+    const prisma = {
+      room: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'room-life',
+          slug: 'life-room',
+          hostId: 'host-1',
+          status: 'OPEN',
+          passcodeHash: null,
+          waitingRoomEnabled: options.waitingRoomEnabled ?? false,
+          locked: false,
+          chatPermission: 'EVERYONE',
+          screenSharePermission: 'EVERYONE',
+          expiresAt: options.expiresAt ?? null,
+        }),
+        update: jest.fn().mockImplementation(
+          (args: { where: { id: string }; data: { status?: string; closedAt?: Date } }) => {
+            roomUpdates.push(args);
+            return Promise.resolve({});
+          },
+        ),
+      },
+      roomMember: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomBlock: {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      roomInvite: {
+        findUnique: jest.fn().mockImplementation(() => Promise.resolve(options.invite ?? null)),
+        update: jest.fn().mockImplementation(({ data }: { data: { uses?: { increment: number } } }) => {
+          if (options.invite && data.uses?.increment) {
+            options.invite.uses += data.uses.increment;
+          }
+          return Promise.resolve(options.invite ?? {});
+        }),
+      },
+    };
+
+    const service = new SignalingService(
+      prisma as unknown as PrismaService,
+      undefined as unknown as JwtService,
+      undefined as unknown as InviteTokenService,
+      { get: () => undefined } as unknown as ConfigService<EnvConfig, true>,
+    );
+
+    return { service, prisma, roomUpdates };
+  }
+
+  it('rejects joins into an expired room with ROOM_CLOSED', async () => {
+    const { service } = createLifecycleService({ expiresAt: new Date(Date.now() - 1000) });
+    await expect(
+      service.joinRoom('sock-host', hostIdentity, { roomSlug: 'life-room' }),
+    ).rejects.toThrow('Room has expired');
+  });
+
+  it('rejects — and does not consume — a guest invite that has reached its max uses', async () => {
+    const invite: InviteState = { jti: 'invite-jti-1', roomId: 'room-life', maxUses: 1, uses: 1 };
+    const { service, prisma } = createLifecycleService({ invite });
+    await expect(
+      service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'life-room' }),
+    ).rejects.toThrow('This invite link has reached its maximum number of uses');
+    expect(prisma.roomInvite.update).not.toHaveBeenCalled();
+  });
+
+  it('consumes one invite use per guest and rejects reuse under a new guest name', async () => {
+    const invite: InviteState = { jti: 'invite-jti-1', roomId: 'room-life', maxUses: 1, uses: 0 };
+    const { service } = createLifecycleService({ invite });
+
+    const admitted = await service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'life-room' });
+    expect(admitted.admission).toBe('admitted');
+    expect(invite.uses).toBe(1);
+
+    // A blocked/exhausted invite cannot be bypassed by changing the guest display name.
+    await expect(
+      service.joinRoom(
+        'sock-guest-2',
+        { ...guestIdentity, guestName: 'Guest Renamed' },
+        { roomSlug: 'life-room' },
+      ),
+    ).rejects.toThrow('This invite link has reached its maximum number of uses');
+  });
+
+  it('restores consumed invite usage from PostgreSQL after a simulated API restart', async () => {
+    const invite: InviteState = { jti: 'invite-jti-1', roomId: 'room-life', maxUses: 1, uses: 0 };
+    const first = createLifecycleService({ invite });
+    await first.service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'life-room' });
+    expect(invite.uses).toBe(1);
+
+    // Simulated restart: a fresh process/runtime with the same persisted invite row still blocks reuse.
+    const second = createLifecycleService({ invite });
+    await expect(
+      second.service.joinRoom(
+        'sock-guest-2',
+        { ...guestIdentity, guestName: 'Guest Again' },
+        { roomSlug: 'life-room' },
+      ),
+    ).rejects.toThrow('This invite link has reached its maximum number of uses');
+  });
+
+  it('sweeps an expired room: evicts admitted peers and waiters and marks the room CLOSED', async () => {
+    const { service, roomUpdates } = createLifecycleService({
+      expiresAt: new Date(Date.now() + 3_600_000),
+      waitingRoomEnabled: true,
+    });
+
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'life-room' });
+    await service.joinRoom('sock-guest-a', guestIdentity, { roomSlug: 'life-room' });
+    await service.joinRoom(
+      'sock-guest-b',
+      { ...guestIdentity, guestName: 'Guest Two' },
+      { roomSlug: 'life-room' },
+    );
+    expect(service.getRoomPeerCount('life-room')).toBe(1);
+    expect(service.listWaitingPeers('life-room')).toHaveLength(2);
+
+    const cleaned = await service.sweepExpiredRooms(Date.now() + 3_600_100);
+    expect(cleaned).toHaveLength(1);
+    expect(cleaned[0]?.roomSlug).toBe('life-room');
+    expect([...(cleaned[0]?.socketIds ?? [])].sort()).toEqual(
+      ['sock-guest-a', 'sock-guest-b', 'sock-host'].sort(),
+    );
+    expect(service.getActiveRoomCount()).toBe(0);
+    expect(service.getRoomPeerCount('life-room')).toBe(0);
+    expect(roomUpdates).toHaveLength(1);
+    expect(roomUpdates[0]?.where).toEqual({ id: 'room-life' });
+    expect(roomUpdates[0]?.data.status).toBe('CLOSED');
+    expect(roomUpdates[0]?.data.closedAt).toBeInstanceOf(Date);
+  });
+
+  it('leaves unexpired rooms untouched during a sweep', async () => {
+    const { service, prisma } = createLifecycleService({
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'life-room' });
+
+    const cleaned = await service.sweepExpiredRooms(Date.now() + 1000);
+    expect(cleaned).toHaveLength(0);
+    expect(service.getActiveRoomCount()).toBe(1);
+    expect(prisma.room.update).not.toHaveBeenCalled();
   });
 });

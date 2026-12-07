@@ -408,7 +408,7 @@ export function useRoomCall(roomSlug: string) {
           waitingRoomEnabled?: boolean;
         },
       ) => {
-        const initialPeers = payload.peers ?? [];
+        const initialPeers = payload.peers;
         mesh.setSessionContext(payload.self.peerId, params.localStream, initialVideoTrack);
         for (const peer of initialPeers) {
           mesh.ensurePeer(peer.peerId);
@@ -423,7 +423,7 @@ export function useRoomCall(roomSlug: string) {
           reconnectAttempt: 0,
           selfPeer: payload.self,
           peers: initialPeers,
-          chatMessages: mergeChatMessages([], payload.chatHistory ?? []),
+          chatMessages: mergeChatMessages([], payload.chatHistory),
           locked: payload.locked,
           waitingPeers: payload.waitingPeers ?? [],
           waitingRoomEnabled: payload.waitingRoomEnabled ?? prev.waitingRoomEnabled,
@@ -529,7 +529,6 @@ export function useRoomCall(roomSlug: string) {
             setState((prev) => ({ ...prev, locked: payload.locked }));
           },
           onRoleChanged: (payload) => {
-            if (!payload.peerId || !payload.role) return;
             setState((prev) => ({
               ...prev,
               peers: prev.peers.map((p) =>
