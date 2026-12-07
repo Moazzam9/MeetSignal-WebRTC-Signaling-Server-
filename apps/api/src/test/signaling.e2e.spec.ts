@@ -563,4 +563,95 @@ describe('SignalingGateway E2E (socket.io-client)', () => {
     }
     expect(rateLimitedSeen).toBe(true);
   });
+
+  it('enforces moderator promotion/demotion and per-event authorization over sockets', async () => {
+    const { token: hostToken, room } = await registerAndCreateRoom('role-h@example.com', 'Host');
+    const t2 = await registerUser('role-p@example.com', 'Peer Two');
+    const t3 = await registerUser('role-q@example.com', 'Peer Three');
+
+    const sHost = trackSocket(await connectSocket(baseUrl, { token: hostToken }));
+    const s2 = trackSocket(await connectSocket(baseUrl, { token: t2 }));
+    const s3 = trackSocket(await connectSocket(baseUrl, { token: t3 }));
+
+    const hostJoin = (await sHost.emitWithAck('join', {
+      v: 1,
+      roomSlug: room.slug,
+    })) as JoinAckPayload;
+    expect(hostJoin.self?.role).toBe('HOST');
+
+    const p2 = (await s2.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload;
+    const p3 = (await s3.emitWithAck('join', { v: 1, roomSlug: room.slug })) as JoinAckPayload;
+    expect(p2.ok).toBe(true);
+    expect(p3.ok).toBe(true);
+
+    // A non-host participant cannot change roles.
+    const abuseErr = onceEvent<SignalingErrorEventPayload>(s2, 'error');
+    const abuseAck = (await s2.emitWithAck('set-role', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: p3.self?.peerId ?? '',
+      role: 'MODERATOR',
+    })) as { ok: boolean };
+    expect(abuseAck.ok).toBe(false);
+    expect((await abuseErr).code).toBe('FORBIDDEN');
+
+    // Host promotes Peer Two to MODERATOR and the room sees role-changed.
+    const roleChanged = onceEvent<{ peerId: string; role: string; byPeerId: string }>(
+      s3,
+      'role-changed',
+    );
+    const promoteAck = (await sHost.emitWithAck('set-role', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: p2.self?.peerId ?? '',
+      role: 'MODERATOR',
+    })) as { ok: boolean };
+    expect(promoteAck.ok).toBe(true);
+    const promoted = await roleChanged;
+    expect(promoted.peerId).toBe(p2.self?.peerId);
+    expect(promoted.role).toBe('MODERATOR');
+
+    // A moderator still cannot change roles.
+    const modAbuseErr = onceEvent<SignalingErrorEventPayload>(s2, 'error');
+    const modAbuseAck = (await s2.emitWithAck('set-role', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: p3.self?.peerId ?? '',
+      role: 'MODERATOR',
+    })) as { ok: boolean };
+    expect(modAbuseAck.ok).toBe(false);
+    expect((await modAbuseErr).code).toBe('FORBIDDEN');
+
+    // A moderator cannot remove the host.
+    const hostKickErr = onceEvent<SignalingErrorEventPayload>(s2, 'error');
+    const hostKickAck = (await s2.emitWithAck('kick', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: hostJoin.self?.peerId ?? '',
+    })) as { ok: boolean };
+    expect(hostKickAck.ok).toBe(false);
+    expect((await hostKickErr).code).toBe('FORBIDDEN');
+
+    // A moderator can remove a normal participant.
+    const p3Kick = onceEvent<KickEventPayload>(s3, 'kick');
+    const kickAck = (await s2.emitWithAck('kick', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: p3.self?.peerId ?? '',
+      reason: 'Moderated',
+    })) as { ok: boolean };
+    expect(kickAck.ok).toBe(true);
+    expect((await p3Kick).targetPeerId).toBe(p3.self?.peerId);
+
+    // Host demotes the moderator back to participant.
+    const demoteChanged = onceEvent<{ peerId: string; role: string }>(s2, 'role-changed');
+    const demoteAck = (await sHost.emitWithAck('set-role', {
+      v: 1,
+      roomSlug: room.slug,
+      targetPeerId: p2.self?.peerId ?? '',
+      role: 'PARTICIPANT',
+    })) as { ok: boolean };
+    expect(demoteAck.ok).toBe(true);
+    expect((await demoteChanged).role).toBe('PARTICIPANT');
+  });
 });

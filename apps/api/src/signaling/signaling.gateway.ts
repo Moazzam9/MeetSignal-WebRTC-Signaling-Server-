@@ -25,6 +25,7 @@ import {
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type RoleChangedEventPayload,
   type RoomClosedEventPayload,
   type SignalingErrorCode,
   type SignalingErrorEventPayload,
@@ -50,6 +51,7 @@ import {
   muteStateEventSchema,
   offerEventSchema,
   parseVersionedPayload,
+  setRoleEventSchema,
   setWaitingRoomEventSchema,
 } from './signaling.schemas';
 import {
@@ -753,6 +755,44 @@ export class SignalingGateway
     } catch (error: unknown) {
       const domainErr = this.toDomainError(error);
       this.emitError(client, domainErr.code, domainErr.message, 'set-waiting-room');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('set-role')
+  async handleSetRole(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): Promise<{ ok: boolean }> {
+    if (!this.consumeRateLimit(client, 'set-role')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(setRoleEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'set-role');
+      return { ok: false };
+    }
+
+    try {
+      const result = await this.signalingService.setParticipantRole(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.targetPeerId,
+        parsed.data.role,
+      );
+      const payload: RoleChangedEventPayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        peerId: result.targetPeerId,
+        role: result.role,
+        byPeerId: result.byPeerId,
+      };
+      this.server.to(result.roomSlug).emit('role-changed', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'set-role');
       return { ok: false };
     }
   }

@@ -145,6 +145,15 @@ export const setWaitingRoomEventSchema = z
   })
   .strict();
 
+export const setRoleEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    targetPeerId: peerIdSchema,
+    role: z.enum(['MODERATOR', 'PARTICIPANT']),
+  })
+  .strict();
+
 export type ValidationResult<T> =
   { ok: true; data: T } | { ok: false; code: SignalingErrorCode; message: string };
 

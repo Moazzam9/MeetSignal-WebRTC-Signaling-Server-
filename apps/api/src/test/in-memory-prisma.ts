@@ -39,7 +39,7 @@ interface StoredMember {
   id: string;
   roomId: string;
   userId: string;
-  role: 'HOST' | 'PARTICIPANT';
+  role: 'HOST' | 'MODERATOR' | 'PARTICIPANT';
   joinedAt: Date;
 }
 
@@ -152,7 +152,7 @@ export function createInMemoryPrisma(): PrismaService {
           hostId: string;
           passcodeHash: string | null;
           waitingRoomEnabled?: boolean;
-          members: { create: { userId: string; role: 'HOST' | 'PARTICIPANT' } };
+          members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
         };
       }) => {
         const now = new Date();
@@ -232,8 +232,8 @@ export function createInMemoryPrisma(): PrismaService {
         update,
       }: {
         where: { roomId_userId: { roomId: string; userId: string } };
-        create: { roomId: string; userId: string; role: 'HOST' | 'PARTICIPANT' };
-        update: { role: 'HOST' | 'PARTICIPANT' };
+        create: { roomId: string; userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' };
+        update: { role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' };
       }) => {
         const existing = members.find(
           (m) => m.roomId === where.roomId_userId.roomId && m.userId === where.roomId_userId.userId,

@@ -12,6 +12,7 @@ const capturedCalls: Array<{
 class FakeSocket {
   connected = false;
   recovered = false;
+  readonly emitted: Array<{ event: string; payload: unknown }> = [];
   private readonly handlers = new Map<string, EventHandler[]>();
   readonly io = {
     engine: {
@@ -45,6 +46,11 @@ class FakeSocket {
 
   disconnect(): void {
     this.connected = false;
+  }
+
+  emitWithAck(event: string, payload: unknown): Promise<unknown> {
+    this.emitted.push({ event, payload });
+    return Promise.resolve(undefined);
   }
 
   close(): void {
@@ -129,6 +135,52 @@ describe('SignalingClient reconnect authentication', () => {
     call.socket.connected = false;
     call.socket.trigger('disconnect', 'transport close');
     expect(onReconnecting).toHaveBeenCalledWith(1);
+
+    client.disconnect();
+  });
+});
+
+describe('SignalingClient moderation events', () => {
+  beforeEach(() => {
+    capturedCalls.length = 0;
+  });
+
+  it('emits the versioned set-role payload and dispatches role-changed', async () => {
+    const client = new SignalingClient();
+    const onRoleChanged = vi.fn();
+
+    const connectPromise = client.connect({ token: 'jwt-1' }, { onRoleChanged });
+    const call = capturedCalls[0];
+    if (!call) {
+      throw new Error('Expected io() call to be captured');
+    }
+    call.socket.connected = true;
+    call.socket.trigger('connect');
+    await connectPromise;
+
+    await client.setRole('room-a', 'peer-2', 'MODERATOR');
+    expect(call.socket.emitted).toEqual([
+      {
+        event: 'set-role',
+        payload: {
+          v: 1,
+          roomSlug: 'room-a',
+          targetPeerId: 'peer-2',
+          role: 'MODERATOR',
+        },
+      },
+    ]);
+
+    call.socket.trigger('role-changed', {
+      v: 1,
+      roomSlug: 'room-a',
+      peerId: 'peer-2',
+      role: 'MODERATOR',
+      byPeerId: 'peer-1',
+    });
+    expect(onRoleChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ peerId: 'peer-2', role: 'MODERATOR', byPeerId: 'peer-1' }),
+    );
 
     client.disconnect();
   });

@@ -1,6 +1,8 @@
 export type RoomStatus = 'OPEN' | 'CLOSED';
 
-export type RoomRole = 'HOST' | 'PARTICIPANT';
+export type RoomRole = 'HOST' | 'MODERATOR' | 'PARTICIPANT';
+
+export type AssignableRoomRole = 'MODERATOR' | 'PARTICIPANT';
 
 export interface RoomSummary {
   id: string;

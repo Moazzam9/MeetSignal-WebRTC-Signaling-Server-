@@ -3,6 +3,7 @@ import {
   SIGNALING_PROTOCOL_VERSION,
   type AdmittedEventPayload,
   type AnswerEventPayload,
+  type AssignableRoomRole,
   type ChatEventPayload,
   type ChatHistoryAckPayload,
   type ChatHistoryMessage,
@@ -16,6 +17,7 @@ import {
   type OfferEventPayload,
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
+  type RoleChangedEventPayload,
   type RoomClosedEventPayload,
   type SignalingErrorEventPayload,
   type WaitingUpdatedEventPayload,
@@ -40,6 +42,7 @@ export interface SignalingHandlers {
   onWaitingUpdated?: (payload: WaitingUpdatedEventPayload) => void;
   onAdmitted?: (payload: AdmittedEventPayload) => void;
   onDenied?: (payload: DeniedEventPayload) => void;
+  onRoleChanged?: (payload: RoleChangedEventPayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
   onReconnecting?: (attempt: number) => void;
@@ -168,6 +171,9 @@ export class SignalingClient {
       socket.on('denied', (payload: DeniedEventPayload) => {
         this.intentionalDisconnect = true;
         handlers.onDenied?.(payload);
+      });
+      socket.on('role-changed', (payload: RoleChangedEventPayload) => {
+        handlers.onRoleChanged?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
         if (payload.code === 'DUPLICATE_SESSION') {
@@ -344,6 +350,16 @@ export class SignalingClient {
       v: SIGNALING_PROTOCOL_VERSION,
       roomSlug,
       enabled,
+    });
+  }
+
+  async setRole(roomSlug: string, targetPeerId: string, role: AssignableRoomRole): Promise<void> {
+    const socket = this.requireSocket();
+    await socket.emitWithAck('set-role', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      targetPeerId,
+      role,
     });
   }
 

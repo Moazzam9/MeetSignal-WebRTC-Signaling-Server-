@@ -15,6 +15,7 @@ enum RoomStatus {
 
 enum RoomRole {
   HOST
+  MODERATOR
   PARTICIPANT
 }
 

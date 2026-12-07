@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
   type AdmissionStatus,
+  type AssignableRoomRole,
   type ChatHistoryMessage,
   MAX_ROOM_PARTICIPANTS,
   ROOM_CHAT_HISTORY_LIMIT,
@@ -116,6 +117,14 @@ export interface KickPeerResult {
   targetSocketId: string;
   byPeerId: string;
   roomCleanedUp: boolean;
+}
+
+export interface SetRoleResult {
+  roomSlug: string;
+  targetPeerId: string;
+  targetSocketId: string;
+  role: AssignableRoomRole;
+  byPeerId: string;
 }
 
 export interface ExpiredSessionCleanup {
@@ -456,18 +465,22 @@ export class SignalingService implements OnModuleInit {
   }
 
   kickPeer(socketId: string, roomSlug: string, targetPeerId: string): KickPeerResult {
-    const hostPeer = this.assertJoinedPeer(socketId, roomSlug);
-    if (hostPeer.role !== 'HOST') {
-      throw new SignalingDomainError('FORBIDDEN', 'Only the host can kick participants');
-    }
-    if (hostPeer.peerId === targetPeerId) {
-      throw new SignalingDomainError('INVALID_TARGET', 'Host cannot kick themselves');
+    const actor = this.assertStaffPeer(socketId, roomSlug);
+    if (actor.peerId === targetPeerId) {
+      throw new SignalingDomainError('INVALID_TARGET', 'You cannot remove yourself');
     }
 
     const room = this.rooms.get(roomSlug);
     const target = room?.peersByPeerId.get(targetPeerId);
     if (!room || !target || target.state === 'closed') {
       throw new SignalingDomainError('INVALID_TARGET', 'Target peer is not in this room');
+    }
+
+    if (target.role === 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'The host cannot be removed');
+    }
+    if (actor.role === 'MODERATOR' && target.role !== 'PARTICIPANT') {
+      throw new SignalingDomainError('FORBIDDEN', 'Moderators can only remove participants');
     }
 
     room.kickedKeys.add(target.participantKey);
@@ -481,8 +494,46 @@ export class SignalingService implements OnModuleInit {
       roomSlug: room.slug,
       targetPeerId: target.peerId,
       targetSocketId,
-      byPeerId: hostPeer.peerId,
+      byPeerId: actor.peerId,
       roomCleanedUp,
+    };
+  }
+
+  async setParticipantRole(
+    socketId: string,
+    roomSlug: string,
+    targetPeerId: string,
+    role: AssignableRoomRole,
+  ): Promise<SetRoleResult> {
+    const actor = this.assertJoinedPeer(socketId, roomSlug);
+    if (actor.role !== 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'Only the host can change participant roles');
+    }
+
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    const target = room.peersByPeerId.get(targetPeerId);
+    if (!target || target.state === 'closed') {
+      throw new SignalingDomainError('INVALID_TARGET', 'Target peer is not in this room');
+    }
+    if (target.role === 'HOST') {
+      throw new SignalingDomainError('FORBIDDEN', 'The host role cannot be changed');
+    }
+
+    target.setRole(role);
+    const userId = this.userIdFromParticipantKey(target.participantKey);
+    if (userId) {
+      await this.persistRoomMembership(room.roomId, userId, role);
+    }
+
+    return {
+      roomSlug: room.slug,
+      targetPeerId: target.peerId,
+      targetSocketId: target.socketId,
+      role,
+      byPeerId: actor.peerId,
     };
   }
 
@@ -835,7 +886,7 @@ export class SignalingService implements OnModuleInit {
   }
 
   private isStaffRole(role: RoomRole): boolean {
-    return role === 'HOST';
+    return role === 'HOST' || role === 'MODERATOR';
   }
 
   private assertStaffPeer(socketId: string, roomSlug: string): PeerSessionMachine {
@@ -976,6 +1027,10 @@ export class SignalingService implements OnModuleInit {
       return `user:${identity.userId}`;
     }
     return `guest:${identity.jti}:${identity.guestName.toLowerCase()}`;
+  }
+
+  private userIdFromParticipantKey(participantKey: string): string | null {
+    return participantKey.startsWith('user:') ? participantKey.slice('user:'.length) : null;
   }
 
   private async persistRoomMembership(

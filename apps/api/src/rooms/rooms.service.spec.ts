@@ -34,7 +34,7 @@ interface MockRoom {
 interface MockMember {
   roomId: string;
   userId: string;
-  role: 'HOST' | 'PARTICIPANT';
+  role: 'HOST' | 'MODERATOR' | 'PARTICIPANT';
   joinedAt: Date;
 }
 
@@ -67,7 +67,7 @@ describe('RoomsService', () => {
               hostId: string;
               passcodeHash: string | null;
               waitingRoomEnabled?: boolean;
-              members: { create: { userId: string; role: 'HOST' | 'PARTICIPANT' } };
+              members: { create: { userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' } };
             };
           }) => {
             const created: MockRoom = {
@@ -126,8 +126,8 @@ describe('RoomsService', () => {
             update,
           }: {
             where: { roomId_userId: { roomId: string; userId: string } };
-            create: { roomId: string; userId: string; role: 'HOST' | 'PARTICIPANT' };
-            update: { role: 'HOST' | 'PARTICIPANT' };
+            create: { roomId: string; userId: string; role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' };
+            update: { role: 'HOST' | 'MODERATOR' | 'PARTICIPANT' };
           }) => {
             const existing = members.find(
               (m) =>
@@ -242,5 +242,22 @@ describe('RoomsService', () => {
     await expect(
       service.createInvite(room.slug, host, makeDto(CreateInviteDto, {})),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('rejects closing a room from a promoted moderator (only the host may close)', async () => {
+    const room = await service.createRoom(host, makeDto(CreateRoomDto, { title: 'Mod Close' }));
+    members.push({
+      roomId: room.id,
+      userId: other.id,
+      role: 'MODERATOR',
+      joinedAt: new Date(),
+    });
+
+    await expect(service.closeRoom(room.slug, other)).rejects.toThrow(ForbiddenException);
+    const info = await service.getJoinInfo(room.slug, host, undefined);
+    expect(info.status).toBe('OPEN');
+
+    const closed = await service.closeRoom(room.slug, host);
+    expect(closed.status).toBe('CLOSED');
   });
 });

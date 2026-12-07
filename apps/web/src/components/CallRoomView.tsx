@@ -23,7 +23,7 @@ import {
   WifiSlashIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import type { PeerInfo } from '@meetsignal/shared';
+import type { AssignableRoomRole, PeerInfo } from '@meetsignal/shared';
 import type { RoomCallState } from '../state/use-room-call';
 import { CallDiagnosticsPanel } from './CallDiagnosticsPanel';
 import { VideoTile } from './VideoTile';
@@ -43,6 +43,7 @@ interface CallRoomViewProps {
   onSendChat: (text: string) => boolean;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
+  onSetRole?: (peerId: string, role: AssignableRoomRole) => Promise<void>;
   onToggleLock: () => Promise<void>;
   onAdmitPeer?: (peerId: string) => Promise<void>;
   onDenyPeer?: (peerId: string) => Promise<void>;
@@ -70,6 +71,7 @@ export function CallRoomView({
   onSendChat,
   onLeave,
   onKickPeer,
+  onSetRole,
   onToggleLock,
   onAdmitPeer,
   onDenyPeer,
@@ -107,7 +109,8 @@ export function CallRoomView({
   };
 
   const isHost = selfPeer.role === 'HOST';
-  const isStaff = selfPeer.role === 'HOST';
+  const isModerator = selfPeer.role === 'MODERATOR';
+  const isStaff = isHost || isModerator;
   const waitingCount = callState.waitingPeers.length;
   const totalPeers = 1 + callState.peers.length;
   const localDisplayedStream =
@@ -580,6 +583,11 @@ export function CallRoomView({
                 <ul className="space-y-2.5">
                   {[selfPeer, ...callState.peers].map((p) => {
                     const isSelf = p.peerId === selfPeer.peerId;
+                    const canManageRole = isHost && !isSelf && p.role !== 'HOST' && Boolean(onSetRole);
+                    const canKick =
+                      !isSelf &&
+                      p.role !== 'HOST' &&
+                      (isHost || (isModerator && p.role === 'PARTICIPANT'));
                     return (
                       <li
                         key={p.peerId}
@@ -601,7 +609,27 @@ export function CallRoomView({
                               aria-label="Muted"
                             />
                           ) : null}
-                          {isHost && !isSelf ? (
+                          {canManageRole && onSetRole ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onSetRole(
+                                  p.peerId,
+                                  p.role === 'MODERATOR' ? 'PARTICIPANT' : 'MODERATOR',
+                                );
+                              }}
+                              aria-label={
+                                p.role === 'MODERATOR'
+                                  ? `Demote ${p.displayName} to participant`
+                                  : `Promote ${p.displayName} to moderator`
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-md border border-primary/50 bg-primary/10 px-3 py-1 text-xs font-semibold text-secondary transition-colors duration-200 hover:bg-primary/20"
+                            >
+                              <ShieldCheckIcon size={14} aria-hidden="true" />
+                              <span>{p.role === 'MODERATOR' ? 'Demote' : 'Promote'}</span>
+                            </button>
+                          ) : null}
+                          {canKick ? (
                             <button
                               type="button"
                               onClick={() => {

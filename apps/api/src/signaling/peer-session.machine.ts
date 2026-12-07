@@ -34,11 +34,11 @@ export class PeerSessionMachine {
   readonly participantKey: string;
   readonly roomSlug: string;
   readonly displayName: string;
-  readonly role: RoomRole;
   readonly guest: boolean;
   readonly joinedAtMs: number;
 
   private _socketId: string;
+  private _role: RoomRole;
   private _state: PeerSessionState = 'connecting';
   private _audioMuted = false;
   private _videoMuted = false;
@@ -52,7 +52,7 @@ export class PeerSessionMachine {
     this.roomSlug = init.roomSlug;
     this._socketId = init.socketId;
     this.displayName = init.displayName;
-    this.role = init.role;
+    this._role = init.role;
     this.guest = init.guest;
     this.joinedAtMs = now;
     this._lastSeenAtMs = now;
@@ -60,6 +60,10 @@ export class PeerSessionMachine {
 
   get state(): PeerSessionState {
     return this._state;
+  }
+
+  get role(): RoomRole {
+    return this._role;
   }
 
   get socketId(): string {
@@ -140,6 +144,14 @@ export class PeerSessionMachine {
     }
     this._audioMuted = audioMuted;
     this._videoMuted = videoMuted;
+    this._lastSeenAtMs = nowMs;
+  }
+
+  setRole(role: RoomRole, nowMs = Date.now()): void {
+    if (this._state === 'closed') {
+      throw new InvalidSessionTransitionError('closed', 'connected');
+    }
+    this._role = role;
     this._lastSeenAtMs = nowMs;
   }
 

@@ -1,4 +1,4 @@
-import type { RoomRole } from './rooms.js';
+import type { AssignableRoomRole, RoomRole } from './rooms.js';
 
 export const SIGNALING_PROTOCOL_VERSION = 1 as const;
 export const MAX_ROOM_PARTICIPANTS = 4 as const;
@@ -29,6 +29,8 @@ export type SignalingEventName =
   | 'admitted'
   | 'denied'
   | 'set-waiting-room'
+  | 'set-role'
+  | 'role-changed'
   | 'error';
 
 export type SignalingErrorCode =
@@ -251,6 +253,21 @@ export interface DeniedEventPayload {
   v: 1;
   roomSlug: string;
   reason?: string;
+}
+
+export interface SetRoleEventPayload {
+  v: 1;
+  roomSlug: string;
+  targetPeerId: string;
+  role: AssignableRoomRole;
+}
+
+export interface RoleChangedEventPayload {
+  v: 1;
+  roomSlug: string;
+  peerId: string;
+  role: RoomRole;
+  byPeerId: string;
 }
 
 export interface SignalingErrorEventPayload {

@@ -251,3 +251,156 @@ describe('SignalingService waiting room', () => {
     );
   });
 });
+
+describe('SignalingService moderator role', () => {
+  function createModeratorService(waitingRoomEnabled = false) {
+    const state = { waitingRoomEnabled };
+    const prisma = {
+      room: {
+        findUnique: jest.fn().mockImplementation(() =>
+          Promise.resolve({
+            id: 'room-mod',
+            slug: 'mod-room',
+            hostId: 'host-1',
+            status: 'OPEN',
+            passcodeHash: null,
+            waitingRoomEnabled: state.waitingRoomEnabled,
+          }),
+        ),
+        update: jest.fn().mockImplementation(({ data }: { data: { waitingRoomEnabled: boolean } }) => {
+          state.waitingRoomEnabled = data.waitingRoomEnabled;
+          return Promise.resolve({ waitingRoomEnabled: state.waitingRoomEnabled });
+        }),
+      },
+      roomMember: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+    };
+
+    const service = new SignalingService(
+      prisma as unknown as PrismaService,
+      undefined as unknown as JwtService,
+      undefined as unknown as InviteTokenService,
+      { get: () => undefined } as unknown as ConfigService<EnvConfig, true>,
+    );
+
+    return { service, prisma };
+  }
+
+  const hostIdentity = {
+    kind: 'user' as const,
+    userId: 'host-1',
+    email: 'host@example.com',
+    displayName: 'Host',
+  };
+  const modAIdentity = {
+    kind: 'user' as const,
+    userId: 'user-mod-a',
+    email: 'mod-a@example.com',
+    displayName: 'Mod A',
+  };
+  const modBIdentity = {
+    kind: 'user' as const,
+    userId: 'user-mod-b',
+    email: 'mod-b@example.com',
+    displayName: 'Mod B',
+  };
+  const participantIdentity = {
+    kind: 'user' as const,
+    userId: 'user-pat',
+    email: 'pat@example.com',
+    displayName: 'Pat',
+  };
+  const guestIdentity = {
+    kind: 'guest' as const,
+    roomId: 'room-mod',
+    slug: 'mod-room',
+    guestName: 'Guest Bob',
+    jti: 'invite-jti-mod',
+  };
+
+  it('lets the host promote a participant to moderator, who can then admit a waiter and remove a participant', async () => {
+    const { service } = createModeratorService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
+    const modJoin = await service.joinRoom('sock-mod', modAIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+
+    const promoted = await service.setParticipantRole(
+      'sock-host',
+      'mod-room',
+      modJoin.self.peerId,
+      'MODERATOR',
+    );
+    expect(promoted.role).toBe('MODERATOR');
+    expect(service.assertJoinedPeer('sock-mod', 'mod-room').role).toBe('MODERATOR');
+
+    await service.setWaitingRoomEnabled('sock-host', 'mod-room', true);
+    const waiter = await service.joinRoom('sock-guest', guestIdentity, { roomSlug: 'mod-room' });
+    expect(waiter.admission).toBe('waiting');
+
+    const admitted = await service.admitPeer('sock-mod', 'mod-room', waiter.self.peerId);
+    expect(admitted.admitted.admission).toBe('admitted');
+    expect(service.assertJoinedPeer('sock-guest', 'mod-room').state).toBe('connected');
+
+    const removed = service.kickPeer('sock-mod', 'mod-room', patJoin.self.peerId);
+    expect(removed.targetPeerId).toBe(patJoin.self.peerId);
+    expect(() => service.assertJoinedPeer('sock-pat', 'mod-room')).toThrow();
+  });
+
+  it('rejects role changes from anyone other than the host', async () => {
+    const { service } = createModeratorService();
+    await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+    await service.joinRoom('sock-mod', modAIdentity, { roomSlug: 'mod-room' });
+
+    await expect(
+      service.setParticipantRole('sock-pat', 'mod-room', patJoin.self.peerId, 'MODERATOR'),
+    ).rejects.toThrow('Only the host can change participant roles');
+
+    await service.setParticipantRole('sock-host', 'mod-room', patJoin.self.peerId, 'MODERATOR');
+    await expect(
+      service.setParticipantRole('sock-pat', 'mod-room', patJoin.self.peerId, 'PARTICIPANT'),
+    ).rejects.toThrow('Only the host can change participant roles');
+  });
+
+  it('prevents a moderator from changing roles, removing the host, or removing another moderator', async () => {
+    const { service } = createModeratorService();
+    const hostJoin = await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'mod-room' });
+    const modA = await service.joinRoom('sock-mod-a', modAIdentity, { roomSlug: 'mod-room' });
+    const modB = await service.joinRoom('sock-mod-b', modBIdentity, { roomSlug: 'mod-room' });
+    const patJoin = await service.joinRoom('sock-pat', participantIdentity, { roomSlug: 'mod-room' });
+
+    await service.setParticipantRole('sock-host', 'mod-room', modA.self.peerId, 'MODERATOR');
+    await service.setParticipantRole('sock-host', 'mod-room', modB.self.peerId, 'MODERATOR');
+
+    // A moderator cannot change roles.
+    await expect(
+      service.setParticipantRole('sock-mod-a', 'mod-room', patJoin.self.peerId, 'MODERATOR'),
+    ).rejects.toThrow('Only the host can change participant roles');
+
+    // A moderator cannot remove the host.
+    expect(() => service.kickPeer('sock-mod-a', 'mod-room', hostJoin.self.peerId)).toThrow(
+      'The host cannot be removed',
+    );
+
+    // A moderator cannot remove another moderator.
+    expect(() => service.kickPeer('sock-mod-a', 'mod-room', modB.self.peerId)).toThrow(
+      'Moderators can only remove participants',
+    );
+
+    // The host role cannot be changed (including self-demotion).
+    await expect(
+      service.setParticipantRole('sock-host', 'mod-room', hostJoin.self.peerId, 'PARTICIPANT'),
+    ).rejects.toThrow('The host role cannot be changed');
+
+    // The host can demote a moderator back to participant.
+    const demoted = await service.setParticipantRole(
+      'sock-host',
+      'mod-room',
+      modA.self.peerId,
+      'PARTICIPANT',
+    );
+    expect(demoted.role).toBe('PARTICIPANT');
+    expect(service.assertJoinedPeer('sock-mod-a', 'mod-room').role).toBe('PARTICIPANT');
+  });
+});

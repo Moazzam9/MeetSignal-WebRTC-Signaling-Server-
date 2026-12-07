@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AdmittedEventPayload,
+  AssignableRoomRole,
   ChatHistoryMessage,
   ClientWebRtcErrorKind,
   PeerInfo,
@@ -510,6 +511,19 @@ export function useRoomCall(roomSlug: string) {
           onLock: (payload) => {
             setState((prev) => ({ ...prev, locked: payload.locked }));
           },
+          onRoleChanged: (payload) => {
+            if (!payload.peerId || !payload.role) return;
+            setState((prev) => ({
+              ...prev,
+              peers: prev.peers.map((p) =>
+                p.peerId === payload.peerId ? { ...p, role: payload.role } : p,
+              ),
+              selfPeer:
+                prev.selfPeer !== null && prev.selfPeer.peerId === payload.peerId
+                  ? { ...prev.selfPeer, role: payload.role }
+                  : prev.selfPeer,
+            }));
+          },
           onKick: (payload) => {
             cleanupResources();
             setState((prev) => ({
@@ -782,6 +796,13 @@ export function useRoomCall(roomSlug: string) {
     [roomSlug],
   );
 
+  const setRole = useCallback(
+    async (targetPeerId: string, role: AssignableRoomRole) => {
+      await signalingRef.current?.setRole(roomSlug, targetPeerId, role);
+    },
+    [roomSlug],
+  );
+
   const toggleLock = useCallback(async () => {
     await signalingRef.current?.setRoomLock(roomSlug, !state.locked);
   }, [roomSlug, state.locked]);
@@ -895,6 +916,7 @@ export function useRoomCall(roomSlug: string) {
     selectAudioOutput,
     sendChatMessage,
     kickPeer,
+    setRole,
     toggleLock,
     admitPeer,
     denyPeer,

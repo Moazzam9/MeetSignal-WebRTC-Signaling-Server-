@@ -37,6 +37,7 @@ export function RoomPage() {
     selectAudioOutput,
     sendChatMessage,
     kickPeer,
+    setRole,
     toggleLock,
     admitPeer,
     denyPeer,
@@ -291,6 +292,7 @@ export function RoomPage() {
           setLocalStream(null);
         }}
         onKickPeer={kickPeer}
+        onSetRole={setRole}
         onToggleLock={toggleLock}
         onAdmitPeer={admitPeer}
         onDenyPeer={denyPeer}
