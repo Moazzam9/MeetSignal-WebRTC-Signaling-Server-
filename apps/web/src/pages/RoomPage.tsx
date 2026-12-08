@@ -36,6 +36,8 @@ export function RoomPage() {
     switchVideoInput,
     selectAudioOutput,
     sendChatMessage,
+    sendFileShare,
+    toggleRaiseHand,
     kickPeer,
     setRole,
     requestMute,
@@ -289,6 +291,8 @@ export function RoomPage() {
         }}
         onSelectAudioOutput={selectAudioOutput}
         onSendChat={sendChatMessage}
+        onSendFile={sendFileShare}
+        onToggleRaiseHand={toggleRaiseHand}
         onLeave={async () => {
           await leaveCall();
           stopMediaStream(localStream);

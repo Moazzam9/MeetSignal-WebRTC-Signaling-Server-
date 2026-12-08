@@ -20,6 +20,7 @@ import {
   type PeerJoinedEventPayload,
   type PeerLeftEventPayload,
   type PermissionsChangedEventPayload,
+  type RaiseHandUpdatePayload,
   type RoleChangedEventPayload,
   type RoomClosedEventPayload,
   type RoomPermission,
@@ -52,6 +53,7 @@ export interface SignalingHandlers {
   onMuteResponse?: (payload: MuteResponseEventPayload) => void;
   onPermissionsChanged?: (payload: PermissionsChangedEventPayload) => void;
   onScreenShare?: (payload: ScreenShareEventPayload) => void;
+  onRaiseHand?: (payload: RaiseHandUpdatePayload) => void;
   onError?: (payload: SignalingErrorEventPayload) => void;
   onDisconnect?: (reason: string) => void;
   onReconnecting?: (attempt: number) => void;
@@ -195,6 +197,9 @@ export class SignalingClient {
       });
       socket.on('screen-share', (payload: ScreenShareEventPayload) => {
         handlers.onScreenShare?.(payload);
+      });
+      socket.on('raise-hand', (payload: RaiseHandUpdatePayload) => {
+        handlers.onRaiseHand?.(payload);
       });
       socket.on('error', (payload: SignalingErrorEventPayload) => {
         if (payload.code === 'DUPLICATE_SESSION') {
@@ -422,6 +427,15 @@ export class SignalingClient {
       v: SIGNALING_PROTOCOL_VERSION,
       roomSlug,
       sharing,
+    });
+  }
+
+  sendRaiseHand(roomSlug: string, raised: boolean): void {
+    const socket = this.requireSocket();
+    socket.emit('raise-hand', {
+      v: SIGNALING_PROTOCOL_VERSION,
+      roomSlug,
+      raised,
     });
   }
 

@@ -1,11 +1,16 @@
 import { useEffect, useRef } from 'react';
 import {
+  CellSignalFullIcon,
+  CellSignalLowIcon,
+  CellSignalMediumIcon,
+  CellSignalSlashIcon,
   DesktopIcon,
+  HandWavingIcon,
   MicrophoneSlashIcon,
   UserCircleIcon,
   VideoCameraSlashIcon,
   WarningCircleIcon,
-  WifiHighIcon,
+  type Icon,
 } from '@phosphor-icons/react';
 import type { PeerInfo } from '@meetsignal/shared';
 import { applyAudioSink } from '../rtc/media-devices';
@@ -19,21 +24,25 @@ interface VideoTileProps {
   isScreenShare?: boolean;
   quality?: PeerQualitySnapshot | undefined;
   audioSinkId?: string | undefined;
+  handRaised?: boolean | undefined;
 }
 
-function qualityStyle(tier: QualityTier): { label: string; dotClass: string } {
+function qualityStyle(tier: QualityTier): { label: string; icon: Icon; iconClass: string } {
   switch (tier) {
     case 'excellent':
-      return { label: 'Excellent', dotClass: 'bg-accent' };
     case 'good':
-      return { label: 'Good', dotClass: 'bg-accent' };
+      return { label: 'Good', icon: CellSignalFullIcon, iconClass: 'text-accent' };
     case 'fair':
-      return { label: 'Fair', dotClass: 'bg-warning' };
+      return { label: 'Fair', icon: CellSignalMediumIcon, iconClass: 'text-warning' };
     case 'poor':
-      return { label: 'Poor', dotClass: 'bg-destructive' };
+      return { label: 'Poor', icon: CellSignalLowIcon, iconClass: 'text-destructive' };
     case 'connecting':
     default:
-      return { label: 'Connecting', dotClass: 'bg-secondary' };
+      return {
+        label: 'Connecting',
+        icon: CellSignalSlashIcon,
+        iconClass: 'text-muted-foreground',
+      };
   }
 }
 
@@ -45,6 +54,7 @@ export function VideoTile({
   isScreenShare = false,
   quality,
   audioSinkId,
+  handRaised = false,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -77,6 +87,7 @@ export function VideoTile({
       (stream !== null && liveVideoTracks.length === 0));
   const hasVideo = liveVideoTracks.length > 0 && !peer.videoMuted && !hasTrackIssue;
   const qInfo = quality ? qualityStyle(quality.tier) : null;
+  const QualityIcon = qInfo?.icon;
 
   return (
     <article
@@ -132,6 +143,12 @@ export function VideoTile({
               <span>Sharing</span>
             </span>
           ) : null}
+          {handRaised ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-warning/50 bg-warning/15 px-2 py-0.5 text-xs font-semibold text-warning shadow-sm">
+              <HandWavingIcon size={13} weight="bold" aria-hidden="true" />
+              <span>Hand raised</span>
+            </span>
+          ) : null}
         </div>
 
         {qInfo ? (
@@ -153,8 +170,14 @@ export function VideoTile({
               }
               className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-1 font-mono text-xs text-foreground shadow-sm"
             >
-              <span className={`h-2 w-2 rounded-full ${qInfo.dotClass}`} aria-hidden="true" />
-              <WifiHighIcon size={13} aria-hidden="true" />
+              {QualityIcon ? (
+                <QualityIcon
+                  size={14}
+                  weight="bold"
+                  className={qInfo.iconClass}
+                  aria-hidden="true"
+                />
+              ) : null}
               <span>
                 {quality?.rttMs !== null && quality?.rttMs !== undefined
                   ? `${String(quality.rttMs)}ms`

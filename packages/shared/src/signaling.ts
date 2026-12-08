@@ -36,6 +36,7 @@ export type SignalingEventName =
   | 'set-permissions'
   | 'permissions-changed'
   | 'screen-share'
+  | 'raise-hand'
   | 'error';
 
 export type SignalingErrorCode =
@@ -320,4 +321,17 @@ export interface ScreenShareEventPayload {
   roomSlug: string;
   peerId: string;
   sharing: boolean;
+}
+
+export interface RaiseHandEventPayload {
+  v: 1;
+  roomSlug: string;
+  raised: boolean;
+}
+
+export interface RaiseHandUpdatePayload {
+  v: 1;
+  roomSlug: string;
+  peerId: string;
+  raised: boolean;
 }

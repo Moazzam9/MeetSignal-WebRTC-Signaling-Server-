@@ -189,6 +189,14 @@ export const screenShareEventSchema = z
   })
   .strict();
 
+export const raiseHandEventSchema = z
+  .object({
+    v: versionSchema,
+    roomSlug: slugSchema,
+    raised: z.boolean(),
+  })
+  .strict();
+
 export type ValidationResult<T> =
   { ok: true; data: T } | { ok: false; code: SignalingErrorCode; message: string };
 

@@ -8,6 +8,7 @@ import type {
   RoomPermission,
   RoomPermissions,
 } from '@meetsignal/shared';
+import { playNotificationChime, playRaiseHandSound } from '../lib/call-sounds';
 import { fetchIceServers, reportWebRtcTelemetry } from '../lib/rtc-api';
 import {
   captureScreenStream,
@@ -20,10 +21,13 @@ import {
 } from '../rtc/media-devices';
 import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-client';
 import {
+  MAX_FILE_SHARE_BYTES,
   type DataChannelChatPayload,
+  type DataChannelFilePayload,
   type IceTransportMode,
   type PeerQualitySnapshot,
   type RemoteMediaState,
+  type SharedFileMessage,
   WebRtcMeshManager,
 } from '../rtc/webrtc-mesh';
 
@@ -48,6 +52,8 @@ export interface RoomCallState {
   permissions: RoomPermissions;
   muteRequest: { byPeerId: string; byName: string } | null;
   remoteScreenSharing: Record<string, boolean>;
+  raisedHands: Record<string, boolean>;
+  fileShares: SharedFileMessage[];
   audioMuted: boolean;
   videoMuted: boolean;
   screenSharing: boolean;
@@ -110,6 +116,8 @@ export function useRoomCall(roomSlug: string) {
     permissions: { chat: 'EVERYONE', screenShare: 'EVERYONE' },
     muteRequest: null,
     remoteScreenSharing: {},
+    raisedHands: {},
+    fileShares: [],
     audioMuted: false,
     videoMuted: false,
     screenSharing: false,
@@ -140,6 +148,12 @@ export function useRoomCall(roomSlug: string) {
   phaseRef.current = state.phase;
   audioMutedRef.current = state.audioMuted;
   videoMutedRef.current = state.videoMuted;
+  const selfPeerRef = useRef<PeerInfo | null>(null);
+  selfPeerRef.current = state.selfPeer;
+  const raisedHandsRef = useRef<Record<string, boolean>>({});
+  raisedHandsRef.current = state.raisedHands;
+  const waitingPeersRef = useRef<PeerInfo[]>([]);
+  waitingPeersRef.current = state.waitingPeers;
 
   const refreshDevices = useCallback(async () => {
     const inventory = await listInputDevices();
@@ -288,6 +302,8 @@ export function useRoomCall(roomSlug: string) {
         videoMuted: params.videoMuted,
         selectedAudioDeviceId: params.audioDeviceId ?? '',
         selectedVideoDeviceId: params.videoDeviceId ?? '',
+        raisedHands: {},
+        fileShares: [],
       }));
 
       localStreamRef.current = params.localStream;
@@ -386,6 +402,12 @@ export function useRoomCall(roomSlug: string) {
               chatMessages: mergeChatMessages(prev.chatMessages, [message]),
             }));
           },
+          onDataChannelFile: (message) => {
+            setState((prev) => ({
+              ...prev,
+              fileShares: [...prev.fileShares, message].slice(-50),
+            }));
+          },
           onDataChannelStateChange: (openCount) => {
             setState((prev) => ({ ...prev, dataChannelOpenCount: openCount }));
           },
@@ -458,6 +480,9 @@ export function useRoomCall(roomSlug: string) {
               ),
               remoteScreenSharing: Object.fromEntries(
                 Object.entries(prev.remoteScreenSharing).filter(([id]) => id !== payload.peerId),
+              ),
+              raisedHands: Object.fromEntries(
+                Object.entries(prev.raisedHands).filter(([id]) => id !== payload.peerId),
               ),
             }));
           },
@@ -557,6 +582,16 @@ export function useRoomCall(roomSlug: string) {
               },
             }));
           },
+          onRaiseHand: (payload) => {
+            if (!payload.peerId) return;
+            if (payload.raised && payload.peerId !== selfPeerRef.current?.peerId) {
+              playRaiseHandSound();
+            }
+            setState((prev) => ({
+              ...prev,
+              raisedHands: { ...prev.raisedHands, [payload.peerId]: payload.raised },
+            }));
+          },
           onMuteRequest: (payload) => {
             if (phaseRef.current !== 'in-call') return;
             setState((prev) => ({
@@ -581,6 +616,11 @@ export function useRoomCall(roomSlug: string) {
             }));
           },
           onWaitingUpdated: (payload) => {
+            const role = selfPeerRef.current?.role;
+            const isStaff = role === 'HOST' || role === 'MODERATOR';
+            if (isStaff && payload.waitingPeers.length > waitingPeersRef.current.length) {
+              playNotificationChime();
+            }
             setState((prev) => ({
               ...prev,
               waitingPeers: payload.waitingPeers,
@@ -709,6 +749,9 @@ export function useRoomCall(roomSlug: string) {
         peers: [],
         remoteStreams: {},
         remoteMediaStates: {},
+        remoteScreenSharing: {},
+        raisedHands: {},
+        fileShares: [],
         screenSharing: false,
         screenStream: null,
       }));
@@ -1002,6 +1045,63 @@ export function useRoomCall(roomSlug: string) {
     setState((prev) => ({ ...prev, selectedAudioOutputId: deviceId }));
   }, []);
 
+  const toggleRaiseHand = useCallback(() => {
+    const selfPeerId = selfPeerRef.current?.peerId;
+    if (!selfPeerId || !signalingRef.current?.isConnected()) return;
+    const next = !(raisedHandsRef.current[selfPeerId] ?? false);
+    setState((prev) => ({
+      ...prev,
+      raisedHands: { ...prev.raisedHands, [selfPeerId]: next },
+    }));
+    try {
+      signalingRef.current.sendRaiseHand(roomSlug, next);
+    } catch {
+      // Ignore transient signaling errors; state reconciles on next broadcast
+    }
+  }, [roomSlug]);
+
+  const sendFileShare = useCallback(
+    async (file: File): Promise<string | null> => {
+      const selfPeer = selfPeerRef.current;
+      const mesh = meshRef.current;
+      if (!selfPeer || !mesh || state.phase !== 'in-call') {
+        return 'You must be in a call to share files.';
+      }
+      if (file.size > MAX_FILE_SHARE_BYTES) {
+        return `File is too large (max ${String(Math.floor(MAX_FILE_SHARE_BYTES / (1024 * 1024)))} MB).`;
+      }
+      if (file.size === 0) {
+        return 'Cannot share an empty file.';
+      }
+
+      const payload: DataChannelFilePayload = {
+        kind: 'file',
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+        senderPeerId: selfPeer.peerId,
+        senderName: selfPeer.displayName,
+        fileName: file.name || 'file',
+        fileType: file.type || 'application/octet-stream',
+        fileSize: file.size,
+        sentAt: new Date().toISOString(),
+      };
+
+      try {
+        const data = await file.arrayBuffer();
+        mesh.sendFileMessage(payload, data);
+      } catch {
+        return 'Unable to read the file for sharing.';
+      }
+
+      const localShare: SharedFileMessage = { ...payload, blob: file };
+      setState((prev) => ({ ...prev, fileShares: [...prev.fileShares, localShare].slice(-50) }));
+      return null;
+    },
+    [state.phase],
+  );
+
   return {
     state,
     joinCall,
@@ -1015,6 +1115,8 @@ export function useRoomCall(roomSlug: string) {
     switchVideoInput,
     selectAudioOutput,
     sendChatMessage,
+    sendFileShare,
+    toggleRaiseHand,
     kickPeer,
     setRole,
     requestMute,

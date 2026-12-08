@@ -12,7 +12,7 @@ import {
   supportsAudioOutputSelection,
   type MediaDeviceInventory,
 } from '../rtc/media-devices';
-import type { DataChannelChatPayload } from '../rtc/webrtc-mesh';
+import type { DataChannelChatPayload, SharedFileMessage } from '../rtc/webrtc-mesh';
 import type { RoomCallState } from '../state/use-room-call';
 
 const PREVIEW_SLUG = 'preview';
@@ -52,6 +52,8 @@ export function PreviewPage() {
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState('');
   const [selectedAudioOutputId, setSelectedAudioOutputId] = useState('');
   const [chatMessages, setChatMessages] = useState<DataChannelChatPayload[]>([]);
+  const [fileShares, setFileShares] = useState<SharedFileMessage[]>([]);
+  const [handRaised, setHandRaised] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
@@ -218,6 +220,34 @@ export function PreviewPage() {
     return true;
   }, []);
 
+  const toggleRaiseHand = useCallback(() => {
+    setHandRaised((prev) => !prev);
+  }, []);
+
+  const sendFileShare = useCallback((file: File): Promise<string | null> => {
+    if (file.size > 5 * 1024 * 1024) {
+      return Promise.resolve('File is too large (max 5 MB).');
+    }
+    if (file.size === 0) {
+      return Promise.resolve('Cannot share an empty file.');
+    }
+    setFileShares((prev) => [
+      ...prev,
+      {
+        kind: 'file',
+        id: createMessageId(),
+        senderPeerId: 'preview-self',
+        senderName: 'You',
+        fileName: file.name || 'file',
+        fileType: file.type || 'application/octet-stream',
+        fileSize: file.size,
+        sentAt: new Date().toISOString(),
+        blob: file,
+      },
+    ]);
+    return Promise.resolve(null);
+  }, []);
+
   const handleExit = useCallback(async () => {
     stopMediaStream(screenStreamRef.current);
     screenStreamRef.current = null;
@@ -255,6 +285,8 @@ export function PreviewPage() {
     permissions: { chat: 'EVERYONE', screenShare: 'EVERYONE' },
     muteRequest: null,
     remoteScreenSharing: {},
+    raisedHands: handRaised ? { 'preview-self': true } : {},
+    fileShares,
     audioMuted,
     videoMuted,
     screenSharing,
@@ -286,6 +318,8 @@ export function PreviewPage() {
       onSwitchVideoInput={switchVideoInput}
       onSelectAudioOutput={selectAudioOutput}
       onSendChat={sendChat}
+      onSendFile={sendFileShare}
+      onToggleRaiseHand={toggleRaiseHand}
       onLeave={handleExit}
       onKickPeer={noopAsync}
       onToggleLock={noopAsync}

@@ -35,6 +35,29 @@ export interface DataChannelChatPayload {
   sentAt: string;
 }
 
+export const MAX_FILE_SHARE_BYTES = 5 * 1024 * 1024;
+const FILE_CHUNK_BYTES = 32 * 1024;
+
+export interface DataChannelFilePayload {
+  kind: 'file';
+  id: string;
+  senderPeerId: string;
+  senderName: string;
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  sentAt: string;
+}
+
+export interface SharedFileMessage extends DataChannelFilePayload {
+  blob: Blob;
+}
+
+interface PendingFileTransfer extends Omit<DataChannelFilePayload, 'kind'> {
+  received: number;
+  chunks: Uint8Array[];
+}
+
 interface PeerMeshEntry {
   remotePeerId: string;
   pc: RTCPeerConnection;
@@ -56,6 +79,7 @@ interface PeerMeshEntry {
   iceRestartTimer: number | null;
   pendingIceRestart: boolean;
   dataChannel: RTCDataChannel | null;
+  pendingFile: PendingFileTransfer | null;
   videoSender: RTCRtpSender | null;
   audioSender: RTCRtpSender | null;
   lastStatsSample: { timestampMs: number; totalBytes: number } | null;
@@ -74,6 +98,7 @@ export interface WebRtcMeshCallbacks {
   onRemoteMediaState?: (remotePeerId: string, state: RemoteMediaState) => void;
   onConnectivityFailed?: (remotePeerId: string) => void;
   onDataChannelMessage: (message: DataChannelChatPayload) => void;
+  onDataChannelFile?: (message: SharedFileMessage) => void;
   onDataChannelStateChange: (openCount: number) => void;
   onQualityUpdate: (qualities: Record<string, PeerQualitySnapshot>) => void;
 }
@@ -164,6 +189,7 @@ export class WebRtcMeshManager {
       iceRestartTimer: null,
       pendingIceRestart: false,
       dataChannel: null,
+      pendingFile: null,
       videoSender: null,
       audioSender: null,
       lastStatsSample: null,
@@ -476,6 +502,21 @@ export class WebRtcMeshManager {
     return sentCount;
   }
 
+  sendFileMessage(payload: DataChannelFilePayload, data: ArrayBuffer): number {
+    const serialized = JSON.stringify(payload);
+    let sentCount = 0;
+    for (const entry of this.peers.values()) {
+      const dc = entry.dataChannel;
+      if (dc?.readyState !== 'open') continue;
+      dc.send(serialized);
+      for (let offset = 0; offset < data.byteLength; offset += FILE_CHUNK_BYTES) {
+        dc.send(data.slice(offset, Math.min(offset + FILE_CHUNK_BYTES, data.byteLength)));
+      }
+      sentCount += 1;
+    }
+    return sentCount;
+  }
+
   removePeer(remotePeerId: string): void {
     const entry = this.peers.get(remotePeerId);
     if (!entry) return;
@@ -629,35 +670,133 @@ export class WebRtcMeshManager {
 
   private bindDataChannel(entry: PeerMeshEntry, dc: RTCDataChannel): void {
     entry.dataChannel = dc;
+    dc.binaryType = 'arraybuffer';
     dc.onopen = () => {
       this.notifyDataChannelCount();
     };
     dc.onclose = () => {
+      entry.pendingFile = null;
       this.notifyDataChannelCount();
     };
     dc.onmessage = (event: MessageEvent<unknown>) => {
-      if (typeof event.data !== 'string') return;
-      try {
-        const parsed = JSON.parse(event.data) as Partial<DataChannelChatPayload>;
-        if (
-          typeof parsed.id === 'string' &&
-          typeof parsed.senderPeerId === 'string' &&
-          typeof parsed.senderName === 'string' &&
-          typeof parsed.text === 'string' &&
-          typeof parsed.sentAt === 'string'
-        ) {
-          this.callbacks.onDataChannelMessage({
-            id: parsed.id,
-            senderPeerId: parsed.senderPeerId,
-            senderName: parsed.senderName,
-            text: parsed.text,
-            sentAt: parsed.sentAt,
-          });
-        }
-      } catch {
-        // Ignore malformed non-JSON DataChannel frames
+      if (typeof event.data === 'string') {
+        this.handleDataChannelText(entry, event.data);
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) {
+        this.handleDataChannelBinary(entry, event.data);
       }
     };
+  }
+
+  private handleDataChannelText(entry: PeerMeshEntry, raw: string): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Ignore malformed non-JSON DataChannel frames
+      return;
+    }
+
+    if (parsed['kind'] === 'file') {
+      this.handleFileMeta(entry, parsed);
+      return;
+    }
+
+    const chat = parsed as Partial<DataChannelChatPayload>;
+    if (
+      typeof chat.id === 'string' &&
+      typeof chat.senderPeerId === 'string' &&
+      typeof chat.senderName === 'string' &&
+      typeof chat.text === 'string' &&
+      typeof chat.sentAt === 'string'
+    ) {
+      this.callbacks.onDataChannelMessage({
+        id: chat.id,
+        senderPeerId: chat.senderPeerId,
+        senderName: chat.senderName,
+        text: chat.text,
+        sentAt: chat.sentAt,
+      });
+    }
+  }
+
+  private handleFileMeta(entry: PeerMeshEntry, parsed: Record<string, unknown>): void {
+    const fileSize = parsed['fileSize'];
+    if (
+      typeof parsed['id'] !== 'string' ||
+      typeof parsed['senderPeerId'] !== 'string' ||
+      typeof parsed['senderName'] !== 'string' ||
+      typeof parsed['fileName'] !== 'string' ||
+      typeof parsed['fileType'] !== 'string' ||
+      typeof fileSize !== 'number' ||
+      !Number.isInteger(fileSize) ||
+      fileSize < 0 ||
+      fileSize > MAX_FILE_SHARE_BYTES ||
+      typeof parsed['sentAt'] !== 'string'
+    ) {
+      entry.pendingFile = null;
+      return;
+    }
+    entry.pendingFile = {
+      id: parsed['id'],
+      senderPeerId: parsed['senderPeerId'],
+      senderName: parsed['senderName'],
+      fileName: parsed['fileName'],
+      fileType: parsed['fileType'],
+      fileSize,
+      sentAt: parsed['sentAt'],
+      received: 0,
+      chunks: [],
+    };
+    if (fileSize === 0) {
+      this.flushPendingFile(entry);
+    }
+  }
+
+  private handleDataChannelBinary(entry: PeerMeshEntry, data: ArrayBuffer): void {
+    const pending = entry.pendingFile;
+    if (!pending) return;
+    pending.chunks.push(new Uint8Array(data));
+    pending.received += data.byteLength;
+    if (pending.received > pending.fileSize + FILE_CHUNK_BYTES) {
+      // Corrupt oversized transfer; drop it.
+      entry.pendingFile = null;
+      return;
+    }
+    if (pending.received >= pending.fileSize) {
+      this.flushPendingFile(entry);
+    }
+  }
+
+  private flushPendingFile(entry: PeerMeshEntry): void {
+    const pending = entry.pendingFile;
+    if (!pending || !this.callbacks.onDataChannelFile) {
+      entry.pendingFile = null;
+      return;
+    }
+    const meta: Omit<DataChannelFilePayload, 'kind'> = {
+      id: pending.id,
+      senderPeerId: pending.senderPeerId,
+      senderName: pending.senderName,
+      fileName: pending.fileName,
+      fileType: pending.fileType,
+      fileSize: pending.fileSize,
+      sentAt: pending.sentAt,
+    };
+    const bytes = new Uint8Array(pending.fileSize);
+    let offset = 0;
+    for (const chunk of pending.chunks) {
+      bytes.set(chunk.subarray(0, bytes.length - offset), offset);
+      offset += chunk.length;
+      if (offset >= bytes.length) break;
+    }
+    entry.pendingFile = null;
+    this.callbacks.onDataChannelFile({
+      kind: 'file',
+      ...meta,
+      blob: new Blob([bytes], { type: meta.fileType || 'application/octet-stream' }),
+    });
   }
 
   private notifyDataChannelCount(): void {

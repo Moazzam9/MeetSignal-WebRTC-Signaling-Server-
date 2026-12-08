@@ -698,6 +698,24 @@ describe('SignalingService participant management (blocks, mute, permissions)', 
     );
     expect(service.setScreenShareState('sock-mod', 'pm-room', true).sharing).toBe(true);
   });
+
+  it('broadcasts raise-hand state for joined peers and rejects outsiders', async () => {
+    const { service } = createPmService();
+    const hostJoin = await service.joinRoom('sock-host', hostIdentity, { roomSlug: 'pm-room' });
+    await service.joinRoom('sock-pat', patIdentity, { roomSlug: 'pm-room' });
+
+    expect(() => service.setHandRaised('sock-outsider', 'pm-room', true)).toThrow(
+      'You must join this room before signaling',
+    );
+
+    const raised = service.setHandRaised('sock-host', 'pm-room', true);
+    expect(raised).toEqual({
+      roomSlug: 'pm-room',
+      peerId: hostJoin.self.peerId,
+      raised: true,
+    });
+    expect(service.setHandRaised('sock-pat', 'pm-room', false).raised).toBe(false);
+  });
 });
 
 describe('SignalingService persistent room state (locked, waiting room, moderator roles)', () => {

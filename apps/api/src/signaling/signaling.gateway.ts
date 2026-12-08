@@ -29,6 +29,7 @@ import {
   type PeerLeftEventPayload,
   type PermissionsChangedEventPayload,
   type RoleChangedEventPayload,
+  type RaiseHandUpdatePayload,
   type RoomClosedEventPayload,
   type ScreenShareEventPayload,
   type SignalingErrorCode,
@@ -57,6 +58,7 @@ import {
   muteStateEventSchema,
   offerEventSchema,
   parseVersionedPayload,
+  raiseHandEventSchema,
   screenShareEventSchema,
   setPermissionsEventSchema,
   setRoleEventSchema,
@@ -952,6 +954,42 @@ export class SignalingGateway
     } catch (error: unknown) {
       const domainErr = this.toDomainError(error);
       this.emitError(client, domainErr.code, domainErr.message, 'screen-share');
+      return { ok: false };
+    }
+  }
+
+  @SubscribeMessage('raise-hand')
+  handleRaiseHand(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() rawPayload: unknown,
+  ): { ok: boolean } {
+    if (!this.consumeRateLimit(client, 'raise-hand')) {
+      return { ok: false };
+    }
+
+    const parsed = parseVersionedPayload(raiseHandEventSchema, rawPayload);
+    if (!parsed.ok) {
+      this.emitError(client, parsed.code, parsed.message, 'raise-hand');
+      return { ok: false };
+    }
+
+    try {
+      const result = this.signalingService.setHandRaised(
+        client.id,
+        parsed.data.roomSlug,
+        parsed.data.raised,
+      );
+      const payload: RaiseHandUpdatePayload = {
+        v: SIGNALING_PROTOCOL_VERSION,
+        roomSlug: result.roomSlug,
+        peerId: result.peerId,
+        raised: result.raised,
+      };
+      this.server.to(result.roomSlug).emit('raise-hand', payload);
+      return { ok: true };
+    } catch (error: unknown) {
+      const domainErr = this.toDomainError(error);
+      this.emitError(client, domainErr.code, domainErr.message, 'raise-hand');
       return { ok: false };
     }
   }

@@ -695,6 +695,19 @@ export class SignalingService implements OnModuleInit {
     return { roomSlug: room.slug, peerId: peer.peerId, sharing };
   }
 
+  setHandRaised(
+    socketId: string,
+    roomSlug: string,
+    raised: boolean,
+  ): { roomSlug: string; peerId: string; raised: boolean } {
+    const peer = this.assertJoinedPeer(socketId, roomSlug);
+    const room = this.rooms.get(roomSlug);
+    if (!room) {
+      throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
+    }
+    return { roomSlug: room.slug, peerId: peer.peerId, raised };
+  }
+
   leaveRoom(socketId: string, roomSlug: string): LeaveRoomResult {
     const room = this.rooms.get(roomSlug);
     const binding = this.socketToPeer.get(socketId);

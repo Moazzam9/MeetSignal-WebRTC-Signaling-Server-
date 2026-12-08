@@ -1,10 +1,19 @@
-import { useEffect, useState, type SyntheticEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type SyntheticEvent,
+} from 'react';
 import {
   ArrowsClockwiseIcon,
   ChatCircleTextIcon,
   CheckIcon,
   CopyIcon,
   DesktopIcon,
+  FileArrowUpIcon,
+  HandWavingIcon,
   HourglassIcon,
   InfoIcon,
   LockKeyIcon,
@@ -27,6 +36,7 @@ import {
 import type { AssignableRoomRole, PeerInfo, RoomPermission } from '@meetsignal/shared';
 import type { RoomCallState } from '../state/use-room-call';
 import { CallDiagnosticsPanel } from './CallDiagnosticsPanel';
+import { FileShareBubble } from './FileShareBubble';
 import { VideoTile } from './VideoTile';
 
 interface CallRoomViewProps {
@@ -43,6 +53,8 @@ interface CallRoomViewProps {
   onSwitchVideoInput?: (deviceId: string) => Promise<void>;
   onSelectAudioOutput?: (deviceId: string) => void;
   onSendChat: (text: string) => boolean;
+  onSendFile?: (file: File) => Promise<string | null>;
+  onToggleRaiseHand?: () => void;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
   onSetRole?: (peerId: string, role: AssignableRoomRole) => Promise<void>;
@@ -75,6 +87,8 @@ export function CallRoomView({
   onSwitchVideoInput,
   onSelectAudioOutput,
   onSendChat,
+  onSendFile,
+  onToggleRaiseHand,
   onLeave,
   onKickPeer,
   onSetRole,
@@ -93,6 +107,10 @@ export function CallRoomView({
   const [activeTab, setActiveTab] = useState<SidePanelTab>(null);
   const [chatDraft, setChatDraft] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [fileShareError, setFileShareError] = useState<string | null>(null);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileErrorTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!activeTab) return;
@@ -146,8 +164,100 @@ export function CallRoomView({
     }, 2000);
   };
 
+  useEffect(() => {
+    return () => {
+      if (fileErrorTimerRef.current !== null) {
+        window.clearTimeout(fileErrorTimerRef.current);
+      }
+    };
+  }, []);
+
+  const selfHandRaised = Boolean(callState.raisedHands[selfPeer.peerId]);
+
+  const chatTimeline = [
+    ...callState.chatMessages.map((m) => ({
+      type: 'text' as const,
+      id: m.id,
+      sentAt: m.sentAt,
+      message: m,
+    })),
+    ...callState.fileShares.map((f) => ({
+      type: 'file' as const,
+      id: f.id,
+      sentAt: f.sentAt,
+      file: f,
+    })),
+  ].sort((a, b) => a.sentAt.localeCompare(b.sentAt));
+
+  const showFileError = (message: string) => {
+    setFileShareError(message);
+    if (fileErrorTimerRef.current !== null) {
+      window.clearTimeout(fileErrorTimerRef.current);
+    }
+    fileErrorTimerRef.current = window.setTimeout(() => {
+      setFileShareError(null);
+    }, 5000);
+  };
+
+  const handleSendFile = async (file: File | null | undefined) => {
+    if (!file || !onSendFile) return;
+    const error = await onSendFile(file);
+    if (error) {
+      showFileError(error);
+    }
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    void handleSendFile(file);
+  };
+
+  const handleChatDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!onSendFile) return;
+    event.preventDefault();
+    setIsFileDragOver(true);
+  };
+
+  const handleChatDragLeave = () => {
+    setIsFileDragOver(false);
+  };
+
+  const handleChatDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsFileDragOver(false);
+    void handleSendFile(event.dataTransfer.files[0]);
+  };
+
   return (
     <div className="flex min-h-[calc(100vh-4.25rem)] flex-col bg-background">
+      {callState.connectionStatus === 'reconnecting' ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 px-4 backdrop-blur-sm"
+        >
+          <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl border border-border bg-card p-8 text-center shadow-2xl">
+            <ArrowsClockwiseIcon
+              size={40}
+              weight="bold"
+              className="animate-spin text-warning"
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-lg font-bold text-foreground">Connection lost</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Reconnecting to the signaling server
+                {callState.reconnectAttempt > 0
+                  ? ` (attempt ${String(callState.reconnectAttempt)})`
+                  : ''}
+                . Your call will resume automatically.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <div className="border-b border-border bg-card/80 px-4 py-2.5 sm:px-6">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -362,6 +472,7 @@ export function CallRoomView({
               stream={localDisplayedStream}
               isLocal
               isScreenShare={callState.screenSharing}
+              handRaised={selfHandRaised}
             />
             {callState.peers.map((peer) => (
               <VideoTile
@@ -371,6 +482,7 @@ export function CallRoomView({
                 remoteMediaState={callState.remoteMediaStates[peer.peerId]}
                 quality={callState.qualities[peer.peerId]}
                 audioSinkId={callState.selectedAudioOutputId}
+                handRaised={Boolean(callState.raisedHands[peer.peerId])}
               />
             ))}
           </div>
@@ -517,18 +629,42 @@ export function CallRoomView({
               />
             ) : activeTab === 'chat' ? (
               <div className="flex flex-1 flex-col overflow-hidden">
-                <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                  {callState.chatMessages.length === 0 ? (
+                <div
+                  className={`relative flex-1 space-y-3 overflow-y-auto p-4 ${
+                    isFileDragOver ? 'bg-primary/5' : ''
+                  }`}
+                  onDragOver={handleChatDragOver}
+                  onDragLeave={handleChatDragLeave}
+                  onDrop={handleChatDrop}
+                >
+                  {isFileDragOver ? (
+                    <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-lg border-2 border-dashed border-primary/60 bg-card/90 text-sm font-semibold text-secondary">
+                      Drop file to share (max 5 MB)
+                    </div>
+                  ) : null}
+                  {chatTimeline.length === 0 ? (
                     <p className="text-center text-xs text-muted-foreground">
                       No messages yet. Messages deliver over WebRTC DataChannels with room history
-                      fallback.
+                      fallback. You can also share files up to 5 MB.
                     </p>
                   ) : (
-                    callState.chatMessages.map((msg) => {
+                    chatTimeline.map((item) => {
+                      if (item.type === 'file') {
+                        return (
+                          <FileShareBubble
+                            key={item.id}
+                            file={item.file}
+                            isSelf={item.file.senderPeerId === selfPeer.peerId}
+                            senderName={item.file.senderName}
+                            sentAt={item.file.sentAt}
+                          />
+                        );
+                      }
+                      const msg = item.message;
                       const isSelf = msg.senderPeerId === selfPeer.peerId;
                       return (
                         <div
-                          key={msg.id}
+                          key={item.id}
                           className={`rounded-lg border px-3 py-2 text-sm ${
                             isSelf
                               ? 'ml-6 border-primary/40 bg-primary/10'
@@ -551,6 +687,15 @@ export function CallRoomView({
                   )}
                 </div>
 
+                {fileShareError ? (
+                  <p
+                    role="alert"
+                    className="border-t border-destructive/40 bg-destructive/10 px-4 py-2 text-xs text-destructive"
+                  >
+                    {fileShareError}
+                  </p>
+                ) : null}
+
                 {!canChat ? (
                   <p
                     role="status"
@@ -563,6 +708,30 @@ export function CallRoomView({
                   onSubmit={handleSendChat}
                   className="flex items-center gap-2 border-t border-border p-3"
                 >
+                  {onSendFile ? (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        className="hidden"
+                        aria-hidden="true"
+                        tabIndex={-1}
+                        onChange={handleFileInputChange}
+                      />
+                      <button
+                        type="button"
+                        aria-label="Share a file (max 5 MB)"
+                        title="Share a file (max 5 MB)"
+                        disabled={!canChat}
+                        onClick={() => {
+                          fileInputRef.current?.click();
+                        }}
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border bg-muted text-foreground transition-colors duration-200 hover:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <FileArrowUpIcon size={18} aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : null}
                   <label htmlFor="chat-input" className="sr-only">
                     Chat message
                   </label>
@@ -693,6 +862,14 @@ export function CallRoomView({
                               size={16}
                               className="text-accent-text"
                               aria-label="Sharing screen"
+                            />
+                          ) : null}
+                          {callState.raisedHands[p.peerId] ? (
+                            <HandWavingIcon
+                              size={16}
+                              weight="fill"
+                              className="text-warning"
+                              aria-label="Hand raised"
                             />
                           ) : null}
                           {p.audioMuted ? (
@@ -923,6 +1100,29 @@ export function CallRoomView({
               {callState.screenSharing ? 'Stop Share' : 'Share Screen'}
             </span>
           </button>
+
+          {onToggleRaiseHand ? (
+            <button
+              type="button"
+              onClick={onToggleRaiseHand}
+              aria-pressed={selfHandRaised}
+              aria-label={selfHandRaised ? 'Lower hand' : 'Raise hand'}
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+                selfHandRaised
+                  ? 'border-warning bg-warning/15 text-warning'
+                  : 'border-border bg-muted text-foreground hover:border-primary/60'
+              }`}
+            >
+              <HandWavingIcon
+                size={18}
+                weight={selfHandRaised ? 'fill' : 'regular'}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">
+                {selfHandRaised ? 'Lower Hand' : 'Raise Hand'}
+              </span>
+            </button>
+          ) : null}
 
           {onToggleForceRelay ? (
             <button
