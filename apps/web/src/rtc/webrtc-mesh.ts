@@ -11,6 +11,7 @@ export interface PeerQualitySnapshot {
   packetLossPct: number | null;
   jitterMs: number | null;
   bitrateKbps: number | null;
+  audioLevel: number | null;
   resolution: string | null;
   targetBitrateKbps: number | null;
   connectionState: RTCPeerConnectionState;
@@ -832,6 +833,7 @@ export class WebRtcMeshManager {
             packetLossPct: null,
             jitterMs: null,
             bitrateKbps: null,
+            audioLevel: null,
             resolution: null,
             targetBitrateKbps: null,
             connectionState,
@@ -849,11 +851,13 @@ export class WebRtcMeshManager {
             rttMs: number | null;
             nominatedLocalCandidateId: string | null;
             jitterMs: number | null;
+            audioLevel: number | null;
             resolution: string | null;
           } = {
             rttMs: null,
             nominatedLocalCandidateId: null,
             jitterMs: null,
+            audioLevel: null,
             resolution: null,
           };
           const localCandidates = new Map<string, CandidateType>();
@@ -886,6 +890,12 @@ export class WebRtcMeshManager {
               }
             }
             if (report['type'] === 'inbound-rtp') {
+              if (typeof report['audioLevel'] === 'number') {
+                statsAccum.audioLevel =
+                  statsAccum.audioLevel === null
+                    ? report['audioLevel']
+                    : Math.max(statsAccum.audioLevel, report['audioLevel']);
+              }
               if (typeof report['packetsLost'] === 'number') {
                 packetsLost += report['packetsLost'];
               }
@@ -947,6 +957,7 @@ export class WebRtcMeshManager {
             packetLossPct,
             jitterMs: statsAccum.jitterMs,
             bitrateKbps,
+            audioLevel: statsAccum.audioLevel,
             resolution: statsAccum.resolution,
             targetBitrateKbps: null,
             connectionState,
@@ -960,6 +971,7 @@ export class WebRtcMeshManager {
             packetLossPct: null,
             jitterMs: null,
             bitrateKbps: null,
+            audioLevel: null,
             resolution: null,
             targetBitrateKbps: null,
             connectionState,

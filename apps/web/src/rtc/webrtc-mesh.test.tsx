@@ -324,6 +324,7 @@ describe('WebRtcMeshManager TURN relay mode & candidate-type inspection (Stage 5
           packetLossPct: 0,
           jitterMs: 2.1,
           bitrateKbps: 900,
+          audioLevel: 0.3,
           resolution: '1280x720',
           targetBitrateKbps: 1200,
           connectionState: 'connected',

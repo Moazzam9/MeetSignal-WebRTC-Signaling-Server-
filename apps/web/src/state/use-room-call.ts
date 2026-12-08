@@ -71,6 +71,7 @@ export interface RoomCallState {
   kickedReason: string | null;
   deniedReason: string | null;
   backgroundBlur: boolean;
+  layout: 'grid' | 'speaker';
 }
 
 export interface JoinCallParams {
@@ -138,6 +139,7 @@ export function useRoomCall(roomSlug: string) {
     kickedReason: null,
     deniedReason: null,
     backgroundBlur: false,
+    layout: 'grid',
   });
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -1139,6 +1141,13 @@ export function useRoomCall(roomSlug: string) {
     setState((prev) => ({ ...prev, backgroundBlur: false }));
   }, [state.backgroundBlur]);
 
+  const toggleLayout = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      layout: prev.layout === 'grid' ? 'speaker' : 'grid',
+    }));
+  }, []);
+
   const toggleRaiseHand = useCallback(() => {
     const selfPeerId = selfPeerRef.current?.peerId;
     if (!selfPeerId || !signalingRef.current?.isConnected()) return;
@@ -1212,6 +1221,7 @@ export function useRoomCall(roomSlug: string) {
     sendFileShare,
     toggleRaiseHand,
     toggleBackgroundBlur,
+    toggleLayout,
     kickPeer,
     setRole,
     requestMute,

@@ -131,6 +131,7 @@ describe('StatusPage & WebRTC helpers', () => {
               packetLossPct: 0,
               jitterMs: 1.5,
               bitrateKbps: 1100,
+              audioLevel: 0.4,
               resolution: '1280x720',
               targetBitrateKbps: 1200,
               connectionState: 'connected',
@@ -169,6 +170,7 @@ describe('StatusPage & WebRTC helpers', () => {
           kickedReason: null,
           deniedReason: null,
           backgroundBlur: false,
+          layout: 'grid',
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -390,6 +392,7 @@ describe('StatusPage & WebRTC helpers', () => {
           kickedReason: null,
           deniedReason: null,
           backgroundBlur: false,
+          layout: 'grid',
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -439,6 +442,7 @@ describe('StatusPage & WebRTC helpers', () => {
           kickedReason: null,
           deniedReason: null,
           backgroundBlur: false,
+          layout: 'grid',
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}

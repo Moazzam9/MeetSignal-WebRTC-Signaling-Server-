@@ -40,6 +40,7 @@ export function RoomPage() {
     sendFileShare,
     toggleRaiseHand,
     toggleBackgroundBlur,
+    toggleLayout,
     kickPeer,
     setRole,
     requestMute,
@@ -310,6 +311,7 @@ export function RoomPage() {
         onSendFile={sendFileShare}
         onToggleRaiseHand={toggleRaiseHand}
         onToggleBackgroundBlur={toggleBackgroundBlur}
+        onToggleLayout={toggleLayout}
         onLeave={async () => {
           await leaveCall();
           stopMediaStream(localStream);

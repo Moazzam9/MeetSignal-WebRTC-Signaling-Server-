@@ -303,6 +303,7 @@ export function PreviewPage() {
     kickedReason: null,
     deniedReason: null,
     backgroundBlur: false,
+    layout: 'grid',
   };
 
   return (

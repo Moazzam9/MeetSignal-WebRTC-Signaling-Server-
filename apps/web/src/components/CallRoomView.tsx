@@ -26,6 +26,8 @@ import {
   PulseIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SpeakerHighIcon,
+  SquaresFourIcon,
   SubtitlesIcon,
   UserMinusIcon,
   UsersThreeIcon,
@@ -59,6 +61,7 @@ interface CallRoomViewProps {
   onSendFile?: (file: File) => Promise<string | null>;
   onToggleRaiseHand?: () => void;
   onToggleBackgroundBlur?: () => Promise<void>;
+  onToggleLayout?: () => void;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
   onSetRole?: (peerId: string, role: AssignableRoomRole) => Promise<void>;
@@ -94,6 +97,7 @@ export function CallRoomView({
   onSendFile,
   onToggleRaiseHand,
   onToggleBackgroundBlur,
+  onToggleLayout,
   onLeave,
   onKickPeer,
   onSetRole,
@@ -164,6 +168,62 @@ export function CallRoomView({
 
   const gridColsClass =
     totalPeers <= 1 ? 'grid-cols-1 max-w-4xl mx-auto' : 'grid-cols-1 md:grid-cols-2';
+
+  const speakerLayout = callState.layout === 'speaker';
+  const [speakerFocusId, setSpeakerFocusId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!speakerLayout) return;
+    let bestId: string | null = null;
+    let bestLevel = 0.02;
+    for (const peer of callState.peers) {
+      const level = callState.qualities[peer.peerId]?.audioLevel ?? 0;
+      if (level > bestLevel) {
+        bestLevel = level;
+        bestId = peer.peerId;
+      }
+    }
+    setSpeakerFocusId((prev) => {
+      if (bestId) return bestId;
+      if (prev && callState.peers.some((p) => p.peerId === prev)) return prev;
+      return callState.peers[0]?.peerId ?? null;
+    });
+  }, [speakerLayout, callState.peers, callState.qualities]);
+
+  const screenSharingPeer = callState.peers.find((p) =>
+    Boolean(callState.remoteScreenSharing[p.peerId]),
+  );
+  const primaryPeer = speakerLayout
+    ? callState.screenSharing
+      ? selfPeer
+      : (screenSharingPeer ??
+        callState.peers.find((p) => p.peerId === speakerFocusId) ??
+        callState.peers[0] ??
+        selfPeer)
+    : null;
+  const speakerThumbPeers = speakerLayout
+    ? [selfPeer, ...callState.peers].filter((p) => p.peerId !== primaryPeer?.peerId)
+    : [];
+
+  const renderTile = (peer: PeerInfo, isLocal: boolean) =>
+    isLocal ? (
+      <VideoTile
+        peer={peer}
+        stream={localDisplayedStream}
+        isLocal
+        isScreenShare={callState.screenSharing}
+        handRaised={selfHandRaised}
+      />
+    ) : (
+      <VideoTile
+        peer={peer}
+        stream={callState.remoteStreams[peer.peerId] ?? null}
+        remoteMediaState={callState.remoteMediaStates[peer.peerId]}
+        quality={callState.qualities[peer.peerId]}
+        audioSinkId={callState.selectedAudioOutputId}
+        handRaised={Boolean(callState.raisedHands[peer.peerId])}
+      />
+    );
 
   const handleSendChat = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -483,26 +543,31 @@ export function CallRoomView({
 
       <div className="mx-auto flex w-full max-w-7xl flex-1 gap-4 p-4 sm:p-6">
         <main className="flex-1">
-          <div className={`grid gap-4 ${gridColsClass}`}>
-            <VideoTile
-              peer={selfPeer}
-              stream={localDisplayedStream}
-              isLocal
-              isScreenShare={callState.screenSharing}
-              handRaised={selfHandRaised}
-            />
-            {callState.peers.map((peer) => (
-              <VideoTile
-                key={peer.peerId}
-                peer={peer}
-                stream={callState.remoteStreams[peer.peerId] ?? null}
-                remoteMediaState={callState.remoteMediaStates[peer.peerId]}
-                quality={callState.qualities[peer.peerId]}
-                audioSinkId={callState.selectedAudioOutputId}
-                handRaised={Boolean(callState.raisedHands[peer.peerId])}
-              />
-            ))}
-          </div>
+          {speakerLayout && primaryPeer ? (
+            <div className="flex h-full min-h-0 flex-col gap-4 lg:flex-row">
+              <div className="min-h-0 min-w-0 flex-1">
+                {primaryPeer.peerId === selfPeer.peerId
+                  ? renderTile(selfPeer, true)
+                  : renderTile(primaryPeer, false)}
+              </div>
+              <div className="flex gap-3 overflow-x-auto pb-1 lg:w-60 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:pb-0">
+                {speakerThumbPeers.map((peer) => (
+                  <div key={peer.peerId} className="w-44 shrink-0 lg:w-full">
+                    {peer.peerId === selfPeer.peerId
+                      ? renderTile(selfPeer, true)
+                      : renderTile(peer, false)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className={`grid gap-4 ${gridColsClass}`}>
+              {renderTile(selfPeer, true)}
+              {callState.peers.map((peer) => (
+                <div key={peer.peerId}>{renderTile(peer, false)}</div>
+              ))}
+            </div>
+          )}
         </main>
 
         {activeTab ? (
@@ -1209,6 +1274,36 @@ export function CallRoomView({
               <MagicWandIcon size={18} aria-hidden="true" />
               <span className="hidden sm:inline">
                 {callState.backgroundBlur ? 'Blur On' : 'Blur BG'}
+              </span>
+            </button>
+          ) : null}
+
+          {onToggleLayout ? (
+            <button
+              type="button"
+              onClick={onToggleLayout}
+              aria-pressed={callState.layout === 'speaker'}
+              aria-label={
+                callState.layout === 'speaker' ? 'Switch to grid view' : 'Switch to speaker view'
+              }
+              title={
+                callState.layout === 'speaker'
+                  ? 'Speaker view: focus on active speaker or screen share'
+                  : 'Grid view: equal-sized tiles'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+                callState.layout === 'speaker'
+                  ? 'border-accent bg-accent text-on-accent'
+                  : 'border-border bg-muted text-foreground hover:border-primary/60'
+              }`}
+            >
+              {callState.layout === 'speaker' ? (
+                <SquaresFourIcon size={18} aria-hidden="true" />
+              ) : (
+                <SpeakerHighIcon size={18} aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {callState.layout === 'speaker' ? 'Grid' : 'Speaker'}
               </span>
             </button>
           ) : null}
