@@ -380,7 +380,7 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
 
     return {
       inviteToken,
-      invitePath: `/rooms/${room.slug}?invite=${encodeURIComponent(inviteToken)}`,
+      invitePath: `/call/${room.slug}?invite=${encodeURIComponent(inviteToken)}`,
       expiresAt: expiresAt.toISOString(),
     };
   }

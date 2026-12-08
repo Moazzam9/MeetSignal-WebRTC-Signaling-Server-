@@ -84,7 +84,7 @@ export function LobbyPage() {
       setPasscode('');
       setWaitingRoomEnabled(false);
       setRooms((prev) => [created, ...prev]);
-      void navigate(`/rooms/${created.slug}`);
+      void navigate(`/call/${created.slug}`);
     } catch (err: unknown) {
       setCreateBannerError(err instanceof ApiClientError ? err.message : 'Failed to create room');
     } finally {
@@ -104,23 +104,31 @@ export function LobbyPage() {
     try {
       if (raw.startsWith('http://') || raw.startsWith('https://')) {
         const parsed = new URL(raw);
-        const pathMatch = parsed.pathname.match(/\/rooms\/([^/]+)/);
+        const pathMatch = parsed.pathname.match(/\/(?:call|rooms)\/([^/]+)/);
         const slug = pathMatch?.[1];
         if (!slug) {
           setJoinError('Could not find a room code in that URL');
           return;
         }
         const invite = parsed.searchParams.get('invite');
-        void navigate(`/rooms/${slug}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`);
+        void navigate(`/call/${slug}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`);
         return;
       }
 
-      if (raw.startsWith('/rooms/')) {
-        void navigate(raw);
+      if (raw.startsWith('/call/') || raw.startsWith('/rooms/')) {
+        const slugMatch = raw.match(/\/(?:call|rooms)\/([^/?#]+)/);
+        const slug = slugMatch?.[1];
+        if (!slug) {
+          setJoinError('Could not find a room code in that URL');
+          return;
+        }
+        const inviteMatch = raw.match(/[?&]invite=([^&#]+)/);
+        const invite = inviteMatch?.[1] ? decodeURIComponent(inviteMatch[1]) : null;
+        void navigate(`/call/${slug}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`);
         return;
       }
 
-      void navigate(`/rooms/${encodeURIComponent(raw)}`);
+      void navigate(`/call/${encodeURIComponent(raw)}`);
     } catch {
       setJoinError('Enter a valid room slug or invite link');
     }
@@ -179,7 +187,7 @@ export function LobbyPage() {
             <FormField
               id="quick-join-input"
               label="Join with Room Code or Invite URL"
-              placeholder="e.g. a1b2c3d4 or https://.../rooms/...?invite=..."
+              placeholder="e.g. a1b2c3d4 or https://.../call/...?invite=..."
               value={joinInput}
               onChange={(e) => {
                 setJoinInput(e.target.value);
@@ -437,7 +445,7 @@ export function LobbyPage() {
                       ) : null}
 
                       <Link
-                        to={`/rooms/${room.slug}`}
+                        to={`/call/${room.slug}`}
                         className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent transition-opacity duration-200 hover:opacity-90"
                       >
                         <span>{room.status === 'OPEN' ? 'Enter' : 'View'}</span>

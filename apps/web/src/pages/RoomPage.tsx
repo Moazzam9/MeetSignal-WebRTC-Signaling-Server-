@@ -174,7 +174,7 @@ export function RoomPage() {
   }
 
   if (!user && !inviteToken) {
-    const redirectPath = `/rooms/${slug}`;
+    const redirectPath = `/call/${slug}`;
     return (
       <main className="mx-auto max-w-lg px-4 py-12">
         <div className="rounded-xl border border-border bg-card p-6 text-center shadow-md sm:p-8">

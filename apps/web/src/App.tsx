@@ -21,7 +21,7 @@ export function App() {
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/preview" element={<PreviewPage />} />
-              <Route path="/rooms/:slug" element={<RoomPage />} />
+              <Route path="/call/:slug" element={<RoomPage />} />
               <Route path="/status" element={<StatusPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

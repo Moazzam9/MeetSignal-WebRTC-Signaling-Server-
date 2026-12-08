@@ -1,189 +1,258 @@
 # MeetSignal
 
-Production-grade WebRTC video-room platform monorepo built with **NestJS**, **React + Vite + Tailwind CSS**, **Prisma + Neon PostgreSQL**, and optional **Redis** (with single-instance in-memory fallback).
+**Live app:** https://meetsignal-webrtc-signaling-server.onrender.com
 
-> **No Docker required:** All local development runs natively on Windows (PowerShell) with Node.js LTS and a free-tier **Neon** cloud PostgreSQL branch.
+MeetSignal is a production-grade, full-mesh WebRTC video-room platform. It pairs a **NestJS + TypeScript** signaling service (REST + Socket.IO) with a **React + Vite + Tailwind CSS** frontend and **Prisma + Neon PostgreSQL** persistence — deployed as a single same-origin service on Render with P2P media relayed only for signaling; audio, video, screen share, and chat never pass through the server.
 
----
-
-## Monorepo Structure
-
-- `apps/api` — NestJS + TypeScript signaling & API service (`@meetsignal/api`)
-- `apps/web` — React + Vite + TypeScript + Tailwind frontend (`@meetsignal/web`)
-- `packages/shared` — Shared TypeScript types and helpers (`@meetsignal/shared`)
-- `design-system/meetsignal` — Persisted UI/UX design system (`MASTER.md` + page overrides)
+> **No Docker required.** Local development runs natively on Windows, macOS, or Linux with Node.js LTS and a free-tier [Neon](https://neon.tech) PostgreSQL database.
 
 ---
 
-## Prerequisites (Windows PowerShell)
+## Screenshots
 
-1. **Node.js 20 LTS** (`node -v` >= `20.0.0`, `npm -v` >= `10.0.0`):
-   Download the Windows LTS installer from https://nodejs.org/
-2. **Git for Windows**:
-   Download from https://git-scm.com/download/win
-3. **Neon PostgreSQL (Free Tier)**:
-   - Create a project at https://console.neon.tech/
-   - Keep `main` as your **production** branch and create a separate `dev` branch for **local development** (protecting live data).
+Captured from the current UI at four viewports (375px mobile, 768px tablet, 1024px, 1440px desktop). Sources live in `docs/screenshots/`.
+
+### Landing & authentication
+
+| Page               | 375px (mobile)                                              | 768px (tablet)                                              | 1024px                                                        | 1440px (desktop)                                              |
+| ------------------ | ----------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- |
+| Lobby (signed out) | ![lobby 375](docs/screenshots/stage-6/lobby-anon-375px.png) | ![lobby 768](docs/screenshots/stage-6/lobby-anon-768px.png) | ![lobby 1024](docs/screenshots/stage-6/lobby-anon-1024px.png) | ![lobby 1440](docs/screenshots/stage-6/lobby-anon-1440px.png) |
+| Login + demo card  | ![login 375](docs/screenshots/stage-6/login-demo-375px.png) | ![login 768](docs/screenshots/stage-6/login-demo-768px.png) | ![login 1024](docs/screenshots/stage-6/login-demo-1024px.png) | ![login 1440](docs/screenshots/stage-6/login-demo-1440px.png) |
+
+### In-call experience
+
+| View                    | Screenshots                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Active call (grid view) | ![incall 375](docs/screenshots/stage-5e/incall-375px.png) ![incall 768](docs/screenshots/stage-5e/incall-768px.png) ![incall 1024](docs/screenshots/stage-5e/incall-1024px.png) ![incall 1440](docs/screenshots/stage-5e/incall-1440px.png) |
+| Waiting room — guest    | ![waiting guest 1440](docs/screenshots/stage-5e/waiting-room-guest-1440px.png) (+ 375/768/1024 variants in the same folder)                                                                                                                 |
+| Waiting room — host     | ![waiting host 1440](docs/screenshots/stage-5e/waiting-room-host-panel-1440px.png) (+ 375/768/1024 variants in the same folder)                                                                                                             |
+| Solo preview            | ![preview 1440](docs/screenshots/stage-6/preview-1440px.png) (+ 375/768/1024 variants in the same folder)                                                                                                                                   |
+
+> **Recapturing screenshots:** `cd apps/web && MEETSIGNAL_SCREENSHOT_DIR=<output-dir> npx playwright test e2e/demo.spec.ts e2e/call.spec.ts` regenerates the login/lobby/preview set and the in-call/waiting-room set (requires the API + web servers reachable, see [Local Setup](#local-setup)).
 
 ---
 
-## Fresh Clone Setup (Windows PowerShell)
+## Feature List
 
-### 1. Clone and install dependencies
+Only features that are implemented and covered by tests or manual verification are listed.
 
-```powershell
+### Core calling
+
+- **WebRTC mesh video calls** — up to 4 participants per room (`MAX_ROOM_PARTICIPANTS = 4`), Perfect Negotiation with deterministic polite/impolite roles, serialized per-peer signaling chains, pre-session signaling queue, and pre-remote-description ICE buffering.
+- **STUN + TURN** — Google STUN by default; ephemeral HMAC TURN credentials (`TURN_SECRET`) **or** static username/credential (`TURN_USERNAME`/`TURN_CREDENTIAL`, e.g. Metered.ca) issued by `GET /rtc/ice-servers`; per-peer candidate-type badges (`host`/`srflx`/`relay`), automatic relay fallback on ICE failure, and a manual **Force Relay** toggle.
+- **Adaptive bitrate** — hysteresis-protected `AdaptiveBitrateController` scales outbound video via `RTCRtpSender.setParameters()` based on peer count, RTT, and packet loss.
+- **Screen share** — `getDisplayMedia` + `replaceTrack` (no renegotiation), auto-reverts to camera on `ended`, promoted to primary tile in Speaker view.
+- **Mute/camera toggles** — synced to all peers via `mute-state` signaling; host can send a **mute request** the participant must accept.
+- **Grid & Speaker layouts** — toggle in the call footer; Speaker view promotes the screen sharer, else the active speaker (highest `audioLevel` from `getStats()` with hysteresis), into a large primary tile with a thumbnail strip. Responsive: thumbnails scroll horizontally on mobile, dock as a side column on desktop.
+- **Picture-in-Picture** — per-tile PiP button using `requestPictureInPicture()` where supported.
+- **Connection health bars** — per-remote-peer signal bars driven by the 2.5s `getStats()` quality poll (tier: excellent/good/fair/poor) with RTT tooltip.
+- **Auto-reconnect overlay** — full-screen "Connection lost — Reconnecting…" while Socket.IO reconnects; resume via Connection State Recovery or fresh rejoin + ICE restart.
+- **Raise hand** — `raise-hand` signaling event broadcast to the room, notification sound, "Hand raised" badge on the tile and in the participants list.
+- **Live captions (CC)** — Web Speech API (`SpeechRecognition`/`webkitSpeechRecognition`, continuous + interim results) with a floating transcript overlay; toggled from the footer, auto-starts when unmuted. _Note: browser speech recognition may route audio through the browser vendor's service._
+- **Virtual background blur** — MediaPipe Selfie Segmentation (`@mediapipe/selfie_segmentation`, self-hosted wasm/model assets under `/mediapipe/`) composited onto a canvas; `replaceTrack` swaps the camera track with the processed stream. Toggle in Device Check (pre-join) and the call footer.
+- **P2P file sharing** — drag-and-drop or attach files (≤ 5 MB) chunked over the `meetsignal-chat` DataChannel; recipients download via object-URL blobs in the chat timeline.
+- **In-call chat** — ordered `RTCDataChannel` text chat plus authorized server-side room history (`ROOM_CHAT_HISTORY_LIMIT = 50`) for late joiners.
+- **Device management** — mic/camera/speaker selection, `devicechange` hot-plug refresh, live `replaceTrack` switching without renegotiation, mic level meter, graceful permission-denied/receive-only fallback.
+- **Call diagnostics** — per-peer RTT, packet loss, jitter, bitrate, resolution, candidate type, ICE/connection state, downloadable JSON snapshot.
+
+### Rooms & governance
+
+- **Accounts** — Argon2id password hashing, JWT access tokens + rotating refresh-token families with reuse detection (`httpOnly` cookies).
+- **Guest invites** — signed HMAC/JWT invite links (`jti`, optional `maxUses` cap, expiry) letting guests join without an account.
+- **Waiting room** — server-authoritative admission: non-host arrivals wait in a lobby, host/moderator admit/deny individually or admit-all; denial screen for rejected guests.
+- **Roles** — `HOST` / `MODERATOR` / `PARTICIPANT`; moderators can admit, mute-request, and kick (cannot close rooms, change roles/permissions, or remove the host).
+- **Moderation** — kick (blocks rejoin by `userId` or invite `jti`, never by display name), room lock, per-room chat/screen-share permissions.
+- **Room expiry & caps** — optional room TTL, visitor-room caps (`MAX_ROOMS_PER_USER`, `MAX_TOTAL_VISITOR_ROOMS`, `VISITOR_ROOM_TTL_SECONDS`), rate limits on auth and room creation.
+- **Meeting history & audit logs** — `MeetingHistory` row per closed room (duration) and append-only `AuditLog` entries for kicks, admits/denies, role changes, lock, permission changes, and room close; host-only `GET /rooms/history` and `GET /rooms/:slug/audit-logs`, surfaced in the Lobby "Past Meetings" panel with an audit-log modal.
+
+### Platform
+
+- **Demo mode** — `DEMO_MODE=true` + `npm run seed` provisions demo accounts (`demo-host@` / `demo-moderator@` / `demo-guest@meetsignal.dev`, local-only default passwords) and seeded rooms; one-click sign-in on the login page; solo **Preview** page exercises the real call UI alone. Production refuses default demo passwords.
+- **Observability** — Pino JSON logging with correlation IDs and secret redaction; `GET /health` (liveness), `GET /ready` (DB/Redis readiness, 503 on failure), Prometheus `GET /metrics` (bearer-protected in production via `METRICS_TOKEN`), custom signaling latency histograms.
+- **Security** — Helmet CSP tuned for the SPA + Socket.IO + MediaPipe WASM, CORS allowlist, `32kb` HTTP / `64KB` WS payload limits, Zod-validated versioned (`v: 1`) signaling schemas, global + per-socket rate limiting, Argon2id hashing.
+- **Responsive UI** — mobile hamburger nav, stacked layouts at 375px, theme tokens in `design-system/meetsignal` + `apps/web/src/styles/tokens.css`.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser (apps/web — React + Vite)"]
+        UI["CallRoomView / Lobby / Auth"]
+        Mesh["WebRtcMeshManager<br/>(Perfect Negotiation, replaceTrack,<br/>DataChannel, getStats)"]
+        Sig["SignalingClient<br/>(Socket.IO client)"]
+        UI --- Mesh
+        UI --- Sig
+    end
+
+    subgraph Render["Render — single API instance (apps/api — NestJS)"]
+        HTTP["REST controllers<br/>/auth /rooms /rtc /health /ready /metrics"]
+        GW["SignalingGateway<br/>+ SignalingService (v:1 Zod schemas,<br/>waiting room, roles, audit log)"]
+        Static["ServeStaticModule<br/>serves apps/web/dist (SPA)"]
+        HTTP --- GW
+        Static --- HTTP
+    end
+
+    subgraph Data["Neon PostgreSQL (Prisma)"]
+        PG[("users, refresh_tokens,<br/>rooms, room_members,<br/>room_invites, room_blocks,<br/>meeting_history, audit_logs")]
+    end
+
+    subgraph Media["WebRTC media plane (P2P — no server media)"]
+        STUN["STUN (Google)"]
+        TURN["TURN relay<br/>(HMAC ephemeral or static creds<br/>via GET /rtc/ice-servers)"]
+    end
+
+    Sig <-->|"Socket.IO (WSS, same origin)"| GW
+    UI <-->|"REST + static assets (HTTPS, same origin)"| HTTP
+    GW <-->|"Prisma"| PG
+    Mesh <-->|"RTP/DTLS/SCTP<br/>audio · video · screen · DataChannel"| Mesh2(("Remote peers"))
+    Mesh -.->|"ICE candidates"| STUN
+    Mesh -.->|"relay candidates"| TURN
+```
+
+**Key decisions** (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full ADRs):
+
+- **Full mesh, not SFU** — rooms cap at 4 participants; an SFU adds a media server cost/complexity the product doesn't need yet.
+- **Socket.IO for signaling** — rooms/namespaces, automatic reconnect with Connection State Recovery, and `@socket.io/redis-adapter` ready for multi-instance.
+- **Single instance** — authoritative room/peer/kick/lock/rate-limit state lives in process memory; the API must run `replicas = 1` until Redis-backed shared state lands.
+- **Same-origin deployment** — the API serves the built SPA via `ServeStaticModule`, so CSP, cookies, and Socket.IO all stay first-party.
+
+---
+
+## Local Setup
+
+### Prerequisites (all OSes)
+
+1. **Node.js ≥ 20 LTS** and **npm ≥ 10** — https://nodejs.org/ (`node -v`, `npm -v` to verify)
+2. **Git** — https://git-scm.com/
+3. **Neon PostgreSQL** (free tier) — create a project at https://console.neon.tech/. Use the `main` branch for production and create a separate `dev` branch for local development.
+
+### 1. Clone and install
+
+```bash
 git clone https://github.com/Moazzam9/MeetSignal-WebRTC-Signaling-Server-.git
-cd "MeetSignal-WebRTC-Signaling-Server-"
+cd MeetSignal-WebRTC-Signaling-Server-
 npm install
 ```
 
-_(Note: `postinstall` automatically builds `@meetsignal/shared` and runs `prisma generate` for `@meetsignal/api`.)_
+`postinstall` builds `@meetsignal/shared` and runs `prisma generate` automatically.
 
-### 2. Configure environment files (never commit `.env`)
+### 2. Configure environment files
 
-Copy the example files:
+```bash
+# macOS / Linux
+cp apps/api/.env.example apps/api/.env
+cp apps/web/.env.example apps/web/.env
 
-```powershell
+# Windows (PowerShell)
 Copy-Item apps/api/.env.example apps/api/.env
 Copy-Item apps/web/.env.example apps/web/.env
 ```
 
-Edit `apps/api/.env` and paste your **Neon `dev` branch** connection strings (with `?sslmode=require`):
+Edit `apps/api/.env`:
 
-- `DATABASE_URL`: Neon **pooled** connection string (used at runtime)
-- `DIRECT_URL`: Neon **direct** (non-pooled) connection string (used by Prisma migrations)
-- `REDIS_URL`: Leave empty locally to use the built-in in-memory fallback, or set an Upstash `rediss://` URL. _(Note: authoritative signaling room, peer session, lock/kick, and WS rate-limit state currently resides in process memory, so MeetSignal **must** run as a single API instance even when `REDIS_URL` is configured; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).)_
+- `DATABASE_URL` — Neon **pooled** connection string (`...-pooler.<region>.aws.neon.tech/...?sslmode=require`)
+- `DIRECT_URL` — Neon **direct** (non-pooled) connection string for migrations
+- `JWT_ACCESS_SECRET`, `INVITE_SIGNING_SECRET` — generate strong random values ≥ 32 chars
+- `REDIS_URL` — leave empty for the built-in in-memory fallback
+- `DEMO_MODE=true` — enables the demo accounts/one-click sign-in (local only)
+- `TURN_URLS` + either `TURN_SECRET` (HMAC) or `TURN_USERNAME`/`TURN_CREDENTIAL` (static, e.g. Metered.ca) — optional but recommended for restrictive NATs
 
-### 3. Run initial migration and seed
+Edit `apps/web/.env`: `VITE_API_URL=http://localhost:3001` (already the default).
 
-```powershell
-npm run migrate
-npm run seed
+### 3. Migrate and seed
+
+```bash
+npm run migrate   # prisma migrate dev — applies pending migrations
+npm run seed      # idempotent: demo users + demo rooms (dev only)
 ```
 
-### 4. Start API and Web dev servers
+### 4. Run
 
-```powershell
+```bash
 npm run dev
 ```
 
 - **Web UI:** http://localhost:5173
-- **API Liveness (`GET /health`):** http://localhost:3001/health
-- **API Readiness (`GET /ready`):** http://localhost:3001/ready
+- **API health:** http://localhost:3001/health
+- **API readiness:** http://localhost:3001/ready
+
+> Windows note: if port 5173 is taken, stop the other dev server first — Vite is started with `--strictPort` semantics via the workspace script.
 
 ---
 
-## Verifying `/ready` Behavior (DB Up vs. DB Down)
+## Environment Variables
 
-1. **With valid Neon `dev` branch credentials in `apps/api/.env`:**
+### `apps/api/.env`
 
-   ```powershell
-   Invoke-RestMethod http://localhost:3001/health
-   Invoke-RestMethod http://localhost:3001/ready
-   ```
+| Variable                                                                 | Purpose                                                               | Example / default                                                                |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                               | `development` / `test` / `production`                                 | `development`                                                                    |
+| `PORT`                                                                   | API listen port                                                       | `3001`                                                                           |
+| `LOG_LEVEL`                                                              | Pino log level                                                        | `debug`                                                                          |
+| `CORS_ORIGIN`                                                            | Allowed frontend origin(s)                                            | `http://localhost:5173`                                                          |
+| `DATABASE_URL`                                                           | Neon pooled Postgres URL (runtime)                                    | `postgresql://user:pass@host-pooler.region.aws.neon.tech/neondb?sslmode=require` |
+| `DIRECT_URL`                                                             | Neon direct Postgres URL (migrations)                                 | `postgresql://user:pass@host.region.aws.neon.tech/neondb?sslmode=require`        |
+| `REDIS_URL`                                                              | Optional Redis/Upstash URL; empty = in-memory                         | `rediss://default:pass@host.upstash.io:6379`                                     |
+| `READINESS_TIMEOUT_MS`                                                   | `/ready` DB check timeout (250–15000)                                 | `5000`                                                                           |
+| `JWT_ACCESS_SECRET`                                                      | Access-token signing secret (≥32 chars)                               | random hex                                                                       |
+| `JWT_ACCESS_TTL_SECONDS`                                                 | Access-token lifetime                                                 | `900`                                                                            |
+| `REFRESH_TOKEN_TTL_DAYS`                                                 | Refresh-token lifetime                                                | `7`                                                                              |
+| `INVITE_SIGNING_SECRET`                                                  | Guest-invite HMAC secret (≥32 chars)                                  | random hex                                                                       |
+| `COOKIE_SECURE`                                                          | `true` when serving over HTTPS                                        | `false` (dev) / `true` (prod)                                                    |
+| `THROTTLE_TTL_MS` / `THROTTLE_LIMIT`                                     | Global HTTP rate limit                                                | `60000` / `60`                                                                   |
+| `SIGNALING_*`                                                            | WS grace/session/cleanup/rate-limit tuning                            | see `.env.example`                                                               |
+| `STUN_URLS`                                                              | Comma-separated STUN URLs                                             | `stun:stun.l.google.com:19302`                                                   |
+| `TURN_URLS`                                                              | Comma-separated TURN/TURNS URLs                                       | `turn:host:3478?transport=udp,turns:host:5349?transport=tcp`                     |
+| `TURN_SECRET`                                                            | HMAC shared secret (coturn REST / Option A)                           | random secret — **mutually exclusive with static creds**                         |
+| `TURN_USERNAME` / `TURN_CREDENTIAL`                                      | Static TURN credentials (Option B, e.g. Metered)                      | from provider dashboard                                                          |
+| `TURN_TTL_SECONDS`                                                       | HMAC credential TTL (Option A only)                                   | `600`                                                                            |
+| `METRICS_TOKEN`                                                          | Bearer token required for `/metrics`                                  | random secret — **required in production**                                       |
+| `DEMO_MODE`                                                              | Enables demo UI/accounts                                              | `false` (prod) / `true` (demo)                                                   |
+| `DEMO_HOST_PASSWORD` / `DEMO_MODERATOR_PASSWORD` / `DEMO_GUEST_PASSWORD` | Demo account passwords (local defaults; non-default required in prod) | `Demo-Host-2026` etc.                                                            |
+| `MAX_ROOMS_PER_USER`                                                     | Per-user room cap                                                     | `10`                                                                             |
+| `MAX_TOTAL_VISITOR_ROOMS`                                                | Instance-wide visitor room cap                                        | `100`                                                                            |
+| `VISITOR_ROOM_TTL_SECONDS`                                               | Visitor room lifetime                                                 | `7200`                                                                           |
+| `ROOM_CREATE_RATE_LIMIT_PER_MINUTE`                                      | Per-user room-create rate limit                                       | `30`                                                                             |
 
-   `/ready` returns HTTP `200` with `status: "ready"` and `checks.database.status: "up"`.
+### `apps/web/.env`
 
-2. **With the database unreachable** (for example, temporarily pointing `DATABASE_URL` in a test shell to an unreachable port such as `postgresql://postgres:bad@127.0.0.1:5999/meetsignal`):
-   - `GET /health` still returns HTTP `200` (`status: "ok"`).
-   - `GET /ready` returns HTTP `503` (`status: "not_ready"`, `checks.database.status: "down"`).
-
----
-
-## Workspace Scripts
-
-| Command                               | Description                                                          |
-| ------------------------------------- | -------------------------------------------------------------------- |
-| `npm run dev`                         | Run `apps/api` and `apps/web` concurrently in watch mode             |
-| `npm run build`                       | Build `@meetsignal/shared`, `@meetsignal/api`, and `@meetsignal/web` |
-| `npm run lint`                        | Run ESLint across all workspaces                                     |
-| `npm run format:check`                | Check formatting with Prettier                                       |
-| `npm run typecheck`                   | Run strict TypeScript checks (`tsc --noEmit`) across all workspaces  |
-| `npm test`                            | Run Vitest (`shared`, `web`) and Jest (`api`) test suites            |
-| `npm run test:cov -w @meetsignal/api` | Run API Jest tests and enforce coverage thresholds                   |
-| `npm run test:cov -w @meetsignal/web` | Run Web Vitest tests and enforce `@vitest/coverage-v8` thresholds    |
-| `npm run test:e2e -w @meetsignal/web` | Run two-browser Playwright WebRTC & offline-reconnect E2E tests      |
-| `npm run migrate`                     | Create/apply Prisma migrations in development (`prisma migrate dev`) |
-| `npm run migrate:deploy`              | Apply committed Prisma migrations (`prisma migrate deploy`)          |
-| `npm run seed`                        | Run idempotent Prisma database seed                                  |
-
----
-
-## Media, Resilience & Diagnostics Features
-
-- **Remote Track Teardown:** Handles remote `ended`, `mute`, `unmute`, and `removetrack` events to surface accurate fallback states (`Camera off / connection issue`).
-- **TURN Relay Fallback & Candidate Visibility:** Displays active ICE candidate type (`host`, `srflx`, `relay`) per peer tile, surfaces unconfigured TURN notices, automatically switches to `iceTransportPolicy: 'relay'` on direct ICE failure when TURN is available, and offers a manual **Force Relay** control.
-- **Adaptive Mesh Bitrate Control:** Hysteresis-protected `AdaptiveBitrateController` scales outbound video bitrate via `RTCRtpSender.setParameters()` (~1200 kbps 2 peers, ~500 kbps 3 peers, ~250 kbps 4 peers) and steps down/up cleanly under sustained packet loss or high RTT.
-- **Call Diagnostics & Hot-Plug Devices:** Per-peer diagnostics drawer (RTT, packet loss, jitter, bitrate, resolution, candidate type, ICE/connection state) with downloadable JSON snapshot; `devicechange` hot-plug refresh, live `replaceTrack` mic/camera switching without renegotiation, and speaker (`setSinkId`) selection with unsupported-browser fallback.
-- **Chat Convergence & Client Telemetry:** Live WebRTC DataChannel delivery combined with authorized, rate-limited bounded room chat history (`ROOM_CHAT_HISTORY_LIMIT = 50`) plus authenticated `POST /rtc/telemetry` reporting into Prometheus `meetsignal_client_webrtc_errors_total`.
+| Variable       | Purpose                                  | Example                                                             |
+| -------------- | ---------------------------------------- | ------------------------------------------------------------------- |
+| `VITE_API_URL` | API base URL — inlined at **build time** | `http://localhost:3001` (dev) / `https://<app>.onrender.com` (prod) |
 
 ---
 
-## Room Governance, Waiting Room & Moderation Features
+## Testing & Design
 
-- **Waiting Room (server-authoritative admission):** Optional per room (`waitingRoomEnabled`). Non-host arrivals are held in a lobby where they cannot signal, chat, or observe peers; hosts and moderators `admit`/`deny` individually or `admit-all`, and waiting visitors get a clear status surface (`WaitingLobbyView`) plus a denial screen.
-- **Moderator Role:** The host promotes/demotes participants via `set-role` (broadcast as `role-changed`). Moderators may admit, mute-request, and remove participants, but the server forbids closing the room, changing roles, changing permissions, or removing the host.
-- **Participant Management:** `kick` removes **and blocks** a participant — registered users are blocked by `userId`, guests by invite `jti` (`room_blocks`), so they cannot rejoin under a new display name. Mute is a **request** (`mute-request`/`mute-response`) the participant must accept. Per-room permissions gate who may `chat` and `screen-share` (`EVERYONE` vs `STAFF`).
-- **Persistent Room State:** Locked flag, waiting-room setting, chat/screen-share permissions, moderator roles (`room_members`), and the block list persist in PostgreSQL via migrations and survive restarts and empty-room sweeps.
-- **Invite Links & Room Expiry:** Guest invites carry a signed `jti` with an expiry and an optional `maxUses` cap enforced server-side (`INVITE_EXHAUSTED`); rooms accept an optional TTL (`expiresInSeconds`). Expired rooms reject joins with `ROOM_CLOSED` and evict active peers/waiters through the shared `room-closed` eviction path.
+### Test suites
+
+```bash
+npm test                                  # shared (Vitest) + api (Jest) + web (Vitest)
+npm run test:cov -w @meetsignal/api        # API coverage (enforced thresholds)
+npm run test:cov -w @meetsignal/web        # Web coverage (enforced thresholds)
+npm run test:e2e -w @meetsignal/web        # Playwright: two-browser call, waiting room, demo mode
+npm run lint && npm run typecheck && npm run format:check && npm run build
+```
+
+CI (`.github/workflows/ci.yml`) runs `npm ci` → `npm audit --omit=dev --audit-level=high` → format → lint → typecheck → build → `migrate:deploy` → `seed` → coverage-gated tests on every push/PR to `main`.
+
+### Design system
+
+- **`design-system/meetsignal/MASTER.md`** — the persisted UI/UX source of truth (page-level overrides alongside it).
+- **`apps/web/src/styles/tokens.css`** — CSS custom properties for color, spacing, radius, and typography consumed by Tailwind utilities (`bg-card`, `text-foreground`, `border-border`, `accent`, etc.).
+- Components follow a consistent pattern: Phosphor icons, `min-h-[44px]` touch targets, `aria-pressed`/`aria-label` on icon buttons, and responsive `sm:`/`md:`/`lg:` breakpoints with mobile-first stacking.
 
 ---
 
-## Demo Mode & Solo Preview (Stage 6)
+## Documentation
 
-MeetSignal ships a recruiter-friendly demo so a first-time visitor can explore the product alone.
-
-### Seeding demo data
-
-`npm run seed` is idempotent (upsert-only — safe to run repeatedly) and creates:
-
-- **Demo accounts** (passwords come from env vars; the defaults below are **local-only**):
-
-  | Role      | Email                           | Default password  | Env override              |
-  | --------- | ------------------------------- | ----------------- | ------------------------- |
-  | Host      | `demo-host@meetsignal.dev`      | `Demo-Host-2026`  | `DEMO_HOST_PASSWORD`      |
-  | Moderator | `demo-moderator@meetsignal.dev` | `Demo-Mod-2026`   | `DEMO_MODERATOR_PASSWORD` |
-  | Guest     | `demo-guest@meetsignal.dev`     | `Demo-Guest-2026` | `DEMO_GUEST_PASSWORD`     |
-
-- **Seeded rooms** (protected — demo users cannot close, delete, or modify them):
-  `demo-open-room` (open), `demo-waiting-room` (waiting room enabled), and
-  `demo-passcode-room` (passcode `demo1234`).
-
-> **Production guard:** the API refuses to boot with `NODE_ENV=production` +
-> `DEMO_MODE=true` unless all three `DEMO_*_PASSWORD` vars are set to non-default
-> secrets, and `npm run seed` refuses to provision default demo passwords in
-> production.
-
-### Enabling the demo UI
-
-Set `DEMO_MODE=true` in `apps/api/.env` and restart the API. The login page then
-shows a demo banner and a credentials card with one-click **Sign in as demo
-host** / **Sign in as demo guest** buttons, plus a **Preview the call
-experience** link.
-
-Demo accounts cannot change their password, email, or delete their account.
-
-### Solo preview
-
-**Preview the call experience** (also on the signed-out lobby) opens the real
-in-call UI with your own camera — mute, camera toggle, screen share, device
-switching, and layout all work — labeled _"Preview: no one else is in this
-room"_. It never creates a room and never touches signaling. If camera or
-microphone permission is denied, a graceful notice is shown instead.
-
-### Try it with two tabs
-
-Open the app in two browser windows: sign in as the **demo host** in one and
-the **demo guest** in the other. As the host, create a room with the waiting
-room enabled, then join as the guest in the second window to see the waiting
-lobby and try admit/deny and moderator controls — no second person needed.
-
-### Abuse protection
-
-- Rate limits on sign-in and room creation (per IP via the global throttler, per
-  user via `ROOM_CREATE_RATE_LIMIT_PER_MINUTE`).
-- Caps: `MAX_ROOMS_PER_USER` (default 10) rooms per user and
-  `MAX_TOTAL_VISITOR_ROOMS` (default 100) visitor-created rooms total.
-- Visitor-created rooms expire after `VISITOR_ROOM_TTL_SECONDS` (default 7200 /
-  2 hours); a scheduled cleanup job closes them through the same `room-closed`
-  eviction path used for room closure, disconnecting any active peers.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — component topology, ADRs, schema notes, deferred work
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Render + Neon + Metered.ca deployment runbook
+- [docs/MAINTENANCE.md](docs/MAINTENANCE.md) — secrets rotation, backups, monitoring, reseed
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — known failure modes and fixes
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — v1 signaling protocol reference
+- [docs/INTERVIEW_NOTES.md](docs/INTERVIEW_NOTES.md) — design decisions and trade-offs
+- [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) — production-readiness audit
+- [docs/RESUME_CLAIMS.md](docs/RESUME_CLAIMS.md) — resume-claim evidence mapping
