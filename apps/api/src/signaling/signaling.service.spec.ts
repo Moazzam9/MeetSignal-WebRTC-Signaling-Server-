@@ -951,7 +951,10 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
           .mockImplementation(
             (args: { where: { id: string }; data: { status?: string; closedAt?: Date } }) => {
               roomUpdates.push(args);
-              return Promise.resolve({});
+              return Promise.resolve({
+                id: 'room-life',
+                createdAt: new Date('2026-01-01T00:00:00Z'),
+              });
             },
           ),
       },
@@ -962,6 +965,12 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
       roomBlock: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({}),
+      },
+      meetingHistory: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      auditLog: {
+        create: jest.fn().mockResolvedValue({}),
       },
       roomInvite: {
         findUnique: jest.fn().mockImplementation(() => Promise.resolve(options.invite ?? null)),
@@ -1038,7 +1047,7 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
   });
 
   it('sweeps an expired room: evicts admitted peers and waiters and marks the room CLOSED', async () => {
-    const { service, roomUpdates } = createLifecycleService({
+    const { service, roomUpdates, prisma } = createLifecycleService({
       expiresAt: new Date(Date.now() + 3_600_000),
       waitingRoomEnabled: true,
     });
@@ -1065,6 +1074,9 @@ describe('SignalingService room expiry & invite usage (Stage 5E item 5)', () => 
     expect(roomUpdates[0]?.where).toEqual({ id: 'room-life' });
     expect(roomUpdates[0]?.data.status).toBe('CLOSED');
     expect(roomUpdates[0]?.data.closedAt).toBeInstanceOf(Date);
+    expect(prisma.meetingHistory.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { roomId: 'room-life' } }),
+    );
   });
 
   it('leaves unexpired rooms untouched during a sweep', async () => {

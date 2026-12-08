@@ -12,6 +12,7 @@ import {
 } from '@phosphor-icons/react';
 import type { RoomSummary } from '@meetsignal/shared';
 import { FormField } from '../components/FormField';
+import { PastMeetingsPanel } from '../components/PastMeetingsPanel';
 import { ApiClientError } from '../lib/api-client';
 import { closeRoom, createRoom, createRoomInvite, listMyRooms } from '../lib/rooms-api';
 import { useAuth } from '../state/use-auth';
@@ -450,6 +451,8 @@ export function LobbyPage() {
           </section>
         </div>
       )}
+
+      {user ? <PastMeetingsPanel /> : null}
     </main>
   );
 }

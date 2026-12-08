@@ -25,6 +25,7 @@ import {
   PulseIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SubtitlesIcon,
   UserMinusIcon,
   UsersThreeIcon,
   VideoCameraIcon,
@@ -35,6 +36,7 @@ import {
 } from '@phosphor-icons/react';
 import type { AssignableRoomRole, PeerInfo, RoomPermission } from '@meetsignal/shared';
 import type { RoomCallState } from '../state/use-room-call';
+import { useLiveCaptions } from '../lib/use-live-captions';
 import { CallDiagnosticsPanel } from './CallDiagnosticsPanel';
 import { FileShareBubble } from './FileShareBubble';
 import { VideoTile } from './VideoTile';
@@ -109,6 +111,8 @@ export function CallRoomView({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [fileShareError, setFileShareError] = useState<string | null>(null);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(false);
+  const captions = useLiveCaptions();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileErrorTimerRef = useRef<number | null>(null);
 
@@ -124,6 +128,16 @@ export function CallRoomView({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [activeTab]);
+
+  const captionsActive = captionsOn && captions.supported && !callState.audioMuted;
+  const { start: startCaptions, stop: stopCaptions } = captions;
+  useEffect(() => {
+    if (captionsActive) {
+      startCaptions();
+    } else {
+      stopCaptions();
+    }
+  }, [captionsActive, startCaptions, stopCaptions]);
 
   const selfPeer: PeerInfo = callState.selfPeer ?? {
     peerId: 'local',
@@ -1038,6 +1052,23 @@ export function CallRoomView({
         ) : null}
       </div>
 
+      {captionsOn && (captions.transcript || captions.error) ? (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-24 left-1/2 z-30 w-full max-w-3xl -translate-x-1/2 px-4"
+        >
+          <div className="rounded-xl border border-border/60 bg-scrim/80 px-4 py-3 text-center shadow-lg backdrop-blur-sm">
+            {captions.error ? (
+              <p className="text-sm text-on-scrim/90">{captions.error}</p>
+            ) : (
+              <p className="text-lg font-medium leading-snug text-on-scrim">
+                {captions.transcript}
+              </p>
+            )}
+          </div>
+        </div>
+      ) : null}
+
       <footer className="sticky bottom-0 z-20 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-2 sm:gap-2.5">
           <button
@@ -1123,6 +1154,33 @@ export function CallRoomView({
               </span>
             </button>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => {
+              setCaptionsOn((prev) => !prev);
+            }}
+            aria-pressed={captionsOn}
+            aria-label={captionsOn ? 'Turn off live captions' : 'Turn on live captions'}
+            disabled={!captions.supported}
+            title={
+              captions.supported
+                ? captionsActive
+                  ? 'Live captions are listening'
+                  : callState.audioMuted
+                    ? 'Unmute your microphone to enable captions'
+                    : 'Toggle live captions'
+                : 'Live captions are not supported in this browser'
+            }
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-60 ${
+              captionsOn
+                ? 'border-accent bg-accent text-on-accent'
+                : 'border-border bg-muted text-foreground hover:border-primary/60'
+            }`}
+          >
+            <SubtitlesIcon size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">CC</span>
+          </button>
 
           {onToggleForceRelay ? (
             <button

@@ -11,6 +11,8 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type {
+  AuditLogEntry,
+  MeetingHistoryEntry,
   RoomInviteResponse,
   RoomJoinInfo,
   RoomJoinResponse,
@@ -48,6 +50,16 @@ export class RoomsController {
     return this.roomsService.listMyRooms(user.id);
   }
 
+  @Get('history')
+  async meetingHistory(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<MeetingHistoryEntry[]> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.listMeetingHistory(user.id);
+  }
+
   @AllowGuestInvite()
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Get(':slug')
@@ -82,6 +94,17 @@ export class RoomsController {
       throw new UnauthorizedException('Authentication required');
     }
     return this.roomsService.createInvite(slug, user, dto);
+  }
+
+  @Get(':slug/audit-logs')
+  async auditLogs(
+    @Param('slug') slug: string,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<AuditLogEntry[]> {
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.roomsService.getAuditLogs(slug, user);
   }
 
   @HttpCode(HttpStatus.OK)

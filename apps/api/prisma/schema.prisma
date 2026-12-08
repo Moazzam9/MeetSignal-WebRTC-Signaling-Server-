@@ -80,13 +80,41 @@ model Room {
   createdAt             DateTime       @default(now())
   closedAt              DateTime?
   expiresAt             DateTime?
-  host                  User           @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
+  host                  User              @relation("HostedRooms", fields: [hostId], references: [id], onDelete: Cascade)
   members               RoomMember[]
   blocks                RoomBlock[]
   invites               RoomInvite[]
+  meetingHistory        MeetingHistory?
+  auditLogs             AuditLog[]
 
   @@index([hostId])
   @@map("rooms")
+}
+
+model MeetingHistory {
+  id              String   @id @default(uuid())
+  roomId          String   @unique
+  startedAt       DateTime
+  endedAt         DateTime
+  durationSeconds Int
+  createdAt       DateTime @default(now())
+  room            Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([endedAt])
+  @@map("meeting_history")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  roomId    String
+  actorId   String?
+  action    String
+  details   Json?
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+  @@map("audit_logs")
 }
 
 model RoomInvite {

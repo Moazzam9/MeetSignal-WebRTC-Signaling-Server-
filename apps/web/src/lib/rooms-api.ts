@@ -1,4 +1,6 @@
 import type {
+  AuditLogEntry,
+  MeetingHistoryEntry,
   RoomInviteResponse,
   RoomJoinInfo,
   RoomJoinResponse,
@@ -62,6 +64,20 @@ export function createRoomInvite(
 export function closeRoom(accessToken: string, slug: string): Promise<RoomSummary> {
   return apiRequest<RoomSummary>(`/rooms/${encodeURIComponent(slug)}/close`, {
     method: 'POST',
+    accessToken,
+  });
+}
+
+export function listMeetingHistory(accessToken: string): Promise<MeetingHistoryEntry[]> {
+  return apiRequest<MeetingHistoryEntry[]>('/rooms/history', {
+    method: 'GET',
+    accessToken,
+  });
+}
+
+export function getAuditLogs(accessToken: string, slug: string): Promise<AuditLogEntry[]> {
+  return apiRequest<AuditLogEntry[]>(`/rooms/${encodeURIComponent(slug)}/audit-logs`, {
+    method: 'GET',
     accessToken,
   });
 }

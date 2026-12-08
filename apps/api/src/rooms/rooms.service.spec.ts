@@ -207,6 +207,12 @@ describe('RoomsService', () => {
           },
         ),
       },
+      meetingHistory: {
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      auditLog: {
+        create: jest.fn().mockResolvedValue({}),
+      },
       roomInvite: {
         create: jest.fn(({ data }: { data: Record<string, unknown> }) =>
           Promise.resolve({ id: 'invite-1', uses: 0, ...data }),

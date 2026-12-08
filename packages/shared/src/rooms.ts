@@ -56,3 +56,23 @@ export interface RoomInviteResponse {
   invitePath: string;
   expiresAt: string;
 }
+
+export interface MeetingHistoryEntry {
+  id: string;
+  roomId: string;
+  slug: string;
+  title: string;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  roomId: string;
+  action: string;
+  actorId: string | null;
+  actorName: string | null;
+  details: Record<string, unknown> | null;
+  createdAt: string;
+}

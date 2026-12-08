@@ -14,6 +14,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type {
+  AuditLogEntry,
+  MeetingHistoryEntry,
   RoomInviteResponse,
   RoomJoinInfo,
   RoomJoinResponse,
@@ -88,6 +90,7 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
     });
 
     for (const room of expired) {
+      await this.recordMeetingHistory(room.id, room.createdAt, closedAt);
       await this.signalingGateway?.evictRoomOnClose(room.slug, closedAt.toISOString());
     }
 
@@ -402,18 +405,29 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Only the room host can close this room');
     }
 
-    const updated =
-      room.status === 'CLOSED'
-        ? room
-        : await this.prisma.room.update({
-            where: { id: room.id },
-            data: { status: 'CLOSED', closedAt: new Date() },
-            include: { host: { select: { displayName: true } } },
-          });
+    const wasClosed = room.status === 'CLOSED';
+    const updated = wasClosed
+      ? room
+      : await this.prisma.room.update({
+          where: { id: room.id },
+          data: { status: 'CLOSED', closedAt: new Date() },
+          include: { host: { select: { displayName: true } } },
+        });
 
     const closedAtIso = updated.closedAt
       ? updated.closedAt.toISOString()
       : new Date().toISOString();
+    if (!wasClosed && updated.closedAt) {
+      await this.recordMeetingHistory(updated.id, updated.createdAt, updated.closedAt);
+      await this.prisma.auditLog.create({
+        data: {
+          roomId: updated.id,
+          actorId: hostUser.id,
+          action: 'room.closed',
+          details: { actorName: hostUser.displayName, closedBy: 'host' },
+        },
+      });
+    }
     await this.signalingGateway?.evictRoomOnClose(updated.slug, closedAtIso);
 
     return {
@@ -431,6 +445,85 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       closedAt: updated.closedAt ? updated.closedAt.toISOString() : null,
       expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
     };
+  }
+
+  async listMeetingHistory(hostUserId: string): Promise<MeetingHistoryEntry[]> {
+    const rooms = await this.prisma.room.findMany({
+      where: { hostId: hostUserId, status: 'CLOSED' },
+      include: { meetingHistory: true },
+      orderBy: { closedAt: 'desc' },
+    });
+
+    const entries: MeetingHistoryEntry[] = [];
+    for (const room of rooms) {
+      const history = room.meetingHistory;
+      if (!history) {
+        continue;
+      }
+      entries.push({
+        id: history.id,
+        roomId: room.id,
+        slug: room.slug,
+        title: room.title,
+        startedAt: history.startedAt.toISOString(),
+        endedAt: history.endedAt.toISOString(),
+        durationSeconds: history.durationSeconds,
+      });
+    }
+    return entries;
+  }
+
+  async getAuditLogs(slug: string, hostUser: AuthenticatedUser): Promise<AuditLogEntry[]> {
+    const room = await this.prisma.room.findUnique({
+      where: { slug },
+      select: { id: true, hostId: true },
+    });
+
+    if (!room) {
+      throw new NotFoundException('Room not found');
+    }
+    if (room.hostId !== hostUser.id) {
+      throw new ForbiddenException('Only the room host can view audit logs');
+    }
+
+    const logs = await this.prisma.auditLog.findMany({
+      where: { roomId: room.id },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    return logs.map((log) => {
+      const details =
+        log.details !== null && typeof log.details === 'object' && !Array.isArray(log.details)
+          ? (log.details as Record<string, unknown>)
+          : null;
+      return {
+        id: log.id,
+        roomId: log.roomId,
+        action: log.action,
+        actorId: log.actorId,
+        actorName: typeof details?.actorName === 'string' ? details.actorName : null,
+        details,
+        createdAt: log.createdAt.toISOString(),
+      };
+    });
+  }
+
+  private async recordMeetingHistory(
+    roomId: string,
+    startedAt: Date,
+    endedAt: Date,
+  ): Promise<void> {
+    await this.prisma.meetingHistory.upsert({
+      where: { roomId },
+      update: {},
+      create: {
+        roomId,
+        startedAt,
+        endedAt,
+        durationSeconds: Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)),
+      },
+    });
   }
 
   private assertWithinRateLimit(userId: string): void {

@@ -67,6 +67,24 @@ interface StoredMember {
   joinedAt: Date;
 }
 
+interface StoredMeetingHistory {
+  id: string;
+  roomId: string;
+  startedAt: Date;
+  endedAt: Date;
+  durationSeconds: number;
+  createdAt: Date;
+}
+
+interface StoredAuditLog {
+  id: string;
+  roomId: string;
+  actorId: string | null;
+  action: string;
+  details: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
 export function createInMemoryPrisma(): PrismaService {
   const users: StoredUser[] = [];
   const refreshTokens: StoredRefreshToken[] = [];
@@ -74,6 +92,8 @@ export function createInMemoryPrisma(): PrismaService {
   const members: StoredMember[] = [];
   const roomBlocks: StoredRoomBlock[] = [];
   const roomInvites: StoredRoomInvite[] = [];
+  const meetingHistories: StoredMeetingHistory[] = [];
+  const auditLogs: StoredAuditLog[] = [];
   const metadata: { key: string; value: string }[] = [];
 
   const prisma = {
@@ -283,38 +303,54 @@ export function createInMemoryPrisma(): PrismaService {
           host: { displayName: host?.displayName ?? 'Host' },
         });
       },
-      findMany: ({ where }: { where?: { OR: Array<{ hostId?: string }> } } = {}) => {
-        if (!where?.OR) {
-          return Promise.resolve(
-            rooms
-              .slice()
-              .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-              .map((r) => {
-                const host = users.find((u) => u.id === r.hostId);
-                return {
-                  ...r,
-                  host: { displayName: host?.displayName ?? 'Host' },
-                  members: [],
-                };
-              }),
-          );
-        }
-        const userId = where.OR[0]?.hostId ?? '';
-        const matching = rooms
-          .filter(
+      findMany: ({
+        where,
+        include,
+      }: {
+        where?: {
+          OR?: Array<{ hostId?: string }>;
+          hostId?: string;
+          status?: 'OPEN' | 'CLOSED';
+        };
+        include?: { meetingHistory?: boolean };
+      } = {}) => {
+        let matching: StoredRoom[];
+        let memberUserId: string | null = null;
+        if (where?.OR) {
+          memberUserId = where.OR[0]?.hostId ?? '';
+          matching = rooms.filter(
             (r) =>
-              r.hostId === userId || members.some((m) => m.roomId === r.id && m.userId === userId),
-          )
-          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-          .map((r) => {
+              r.hostId === memberUserId ||
+              members.some((m) => m.roomId === r.id && m.userId === memberUserId),
+          );
+        } else {
+          matching = rooms.filter((r) => {
+            if (where?.hostId !== undefined && r.hostId !== where.hostId) return false;
+            if (where?.status !== undefined && r.status !== where.status) return false;
+            return true;
+          });
+        }
+        matching = matching.slice().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return Promise.resolve(
+          matching.map((r) => {
             const host = users.find((u) => u.id === r.hostId);
-            return {
+            const base = {
               ...r,
               host: { displayName: host?.displayName ?? 'Host' },
-              members: members.filter((m) => m.roomId === r.id && m.userId === userId),
+              members:
+                memberUserId === null
+                  ? []
+                  : members.filter((m) => m.roomId === r.id && m.userId === memberUserId),
             };
-          });
-        return Promise.resolve(matching);
+            if (include?.meetingHistory) {
+              return {
+                ...base,
+                meetingHistory: meetingHistories.find((h) => h.roomId === r.id) ?? null,
+              };
+            }
+            return base;
+          }),
+        );
       },
       findUnique: ({ where }: { where: { slug: string } }) => {
         const room = rooms.find((r) => r.slug === where.slug);
@@ -524,6 +560,71 @@ export function createInMemoryPrisma(): PrismaService {
           invite.uses += data.uses.increment;
         }
         return Promise.resolve(invite);
+      },
+    },
+    meetingHistory: {
+      upsert: ({
+        where,
+        create,
+      }: {
+        where: { roomId: string };
+        update?: Record<string, never>;
+        create: {
+          roomId: string;
+          startedAt: Date;
+          endedAt: Date;
+          durationSeconds: number;
+        };
+      }) => {
+        const existing = meetingHistories.find((h) => h.roomId === where.roomId);
+        if (existing) {
+          return Promise.resolve(existing);
+        }
+        const created: StoredMeetingHistory = {
+          id: randomUUID(),
+          roomId: create.roomId,
+          startedAt: create.startedAt,
+          endedAt: create.endedAt,
+          durationSeconds: create.durationSeconds,
+          createdAt: new Date(),
+        };
+        meetingHistories.push(created);
+        return Promise.resolve(created);
+      },
+    },
+    auditLog: {
+      create: ({
+        data,
+      }: {
+        data: {
+          roomId: string;
+          actorId?: string | null;
+          action: string;
+          details?: Record<string, unknown> | null;
+        };
+      }) => {
+        const created: StoredAuditLog = {
+          id: randomUUID(),
+          roomId: data.roomId,
+          actorId: data.actorId ?? null,
+          action: data.action,
+          details: data.details ?? null,
+          createdAt: new Date(),
+        };
+        auditLogs.push(created);
+        return Promise.resolve(created);
+      },
+      findMany: ({
+        where,
+      }: {
+        where: { roomId: string };
+        orderBy?: { createdAt?: 'asc' | 'desc' };
+        take?: number;
+      }) => {
+        const found = auditLogs
+          .filter((l) => l.roomId === where.roomId)
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return Promise.resolve(found);
       },
     },
     systemMetadata: {

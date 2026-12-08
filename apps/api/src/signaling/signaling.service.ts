@@ -516,6 +516,7 @@ export class SignalingService implements OnModuleInit {
       where: { id: room.roomId },
       data: { locked },
     });
+    this.logAudit(room, peer, locked ? 'room.locked' : 'room.unlocked', { locked });
 
     return {
       roomSlug: room.slug,
@@ -552,10 +553,18 @@ export class SignalingService implements OnModuleInit {
     await this.persistBlock(room.roomId, blockKey);
 
     const targetSocketId = target.socketId;
+    const targetName = target.displayName;
+    const targetRole = target.role;
     target.markClosed();
     this.removePeerFromRoom(room, target);
 
     const roomCleanedUp = this.cleanupRoomIfEmpty(room);
+    this.logAudit(room, actor, 'participant.kicked', {
+      targetPeerId: target.peerId,
+      targetName,
+      targetRole,
+      blocked: true,
+    });
 
     return {
       roomSlug: room.slug,
@@ -589,11 +598,18 @@ export class SignalingService implements OnModuleInit {
       throw new SignalingDomainError('FORBIDDEN', 'The host role cannot be changed');
     }
 
+    const fromRole = target.role;
     target.setRole(role);
     const userId = this.userIdFromParticipantKey(target.participantKey);
     if (userId) {
       await this.persistRoomMembership(room.roomId, userId, role);
     }
+    this.logAudit(room, actor, 'participant.role_changed', {
+      targetPeerId: target.peerId,
+      targetName: target.displayName,
+      fromRole,
+      toRole: role,
+    });
 
     return {
       roomSlug: room.slug,
@@ -664,6 +680,7 @@ export class SignalingService implements OnModuleInit {
       where: { id: room.roomId },
       data: { chatPermission: chat, screenSharePermission: screenShare },
     });
+    this.logAudit(room, peer, 'permissions.changed', { chat, screenShare });
 
     return { roomSlug: room.slug, chat, screenShare, byPeerId: peer.peerId };
   }
@@ -876,9 +893,22 @@ export class SignalingService implements OnModuleInit {
       this.rooms.delete(room.slug);
 
       const closedAt = new Date(nowMs);
-      await this.prisma.room.update({
+      const closedRoom = await this.prisma.room.update({
         where: { id: room.roomId },
         data: { status: 'CLOSED', closedAt },
+      });
+      await this.prisma.meetingHistory.upsert({
+        where: { roomId: room.roomId },
+        update: {},
+        create: {
+          roomId: room.roomId,
+          startedAt: closedRoom.createdAt,
+          endedAt: closedAt,
+          durationSeconds: Math.max(
+            0,
+            Math.round((closedAt.getTime() - closedRoom.createdAt.getTime()) / 1000),
+          ),
+        },
       });
 
       this.logger.log({ roomSlug: room.slug }, 'Evicted expired signaling room');
@@ -949,6 +979,7 @@ export class SignalingService implements OnModuleInit {
       where: { id: room.roomId },
       data: { waitingRoomEnabled: enabled },
     });
+    this.logAudit(room, peer, 'waiting_room.toggled', { enabled });
 
     const admitted: AdmitPeerResult[] = [];
     if (!enabled) {
@@ -975,7 +1006,7 @@ export class SignalingService implements OnModuleInit {
     roomSlug: string,
     targetPeerId: string,
   ): Promise<AdmitPeerResult> {
-    this.assertStaffPeer(socketId, roomSlug);
+    const actor = this.assertStaffPeer(socketId, roomSlug);
     const room = this.rooms.get(roomSlug);
     const waiting = room?.waitingByPeerId.get(targetPeerId);
     if (!room || !waiting) {
@@ -989,7 +1020,12 @@ export class SignalingService implements OnModuleInit {
     }
 
     const admittedSocketId = waiting.socketId;
+    const admittedName = waiting.displayName;
     const admitted = await this.promoteWaitingPeer(room, waiting);
+    this.logAudit(room, actor, 'participant.admitted', {
+      targetPeerId: admitted.self.peerId,
+      targetName: admittedName,
+    });
     return {
       roomSlug: room.slug,
       admitted,
@@ -999,7 +1035,7 @@ export class SignalingService implements OnModuleInit {
   }
 
   denyPeer(socketId: string, roomSlug: string, targetPeerId: string): DenyPeerResult {
-    this.assertStaffPeer(socketId, roomSlug);
+    const actor = this.assertStaffPeer(socketId, roomSlug);
     const room = this.rooms.get(roomSlug);
     const waiting = room?.waitingByPeerId.get(targetPeerId);
     if (!room || !waiting) {
@@ -1008,6 +1044,10 @@ export class SignalingService implements OnModuleInit {
 
     this.removeWaitingPeer(room, waiting);
     this.cleanupRoomIfEmpty(room);
+    this.logAudit(room, actor, 'participant.denied', {
+      targetPeerId: waiting.peerId,
+      targetName: waiting.displayName,
+    });
     return {
       roomSlug: room.slug,
       targetPeerId: waiting.peerId,
@@ -1017,7 +1057,7 @@ export class SignalingService implements OnModuleInit {
   }
 
   async admitAll(socketId: string, roomSlug: string): Promise<AdmitAllResult> {
-    this.assertStaffPeer(socketId, roomSlug);
+    const actor = this.assertStaffPeer(socketId, roomSlug);
     const room = this.rooms.get(roomSlug);
     if (!room) {
       throw new SignalingDomainError('ROOM_NOT_FOUND', 'Room not found');
@@ -1036,6 +1076,9 @@ export class SignalingService implements OnModuleInit {
         admittedSocketId,
         waitingPeers: [],
       });
+    }
+    if (admitted.length > 0) {
+      this.logAudit(room, actor, 'participants.admitted_all', { count: admitted.length });
     }
 
     return {
@@ -1117,6 +1160,40 @@ export class SignalingService implements OnModuleInit {
 
   private isStaffRole(role: RoomRole): boolean {
     return role === 'HOST' || role === 'MODERATOR';
+  }
+
+  private logAudit(
+    room: RoomRuntime,
+    actor: PeerSessionMachine,
+    action: string,
+    details: Record<string, unknown> = {},
+  ): void {
+    const actorId = this.userIdFromParticipantKey(actor.participantKey);
+    try {
+      void this.prisma.auditLog
+        .create({
+          data: {
+            roomId: room.roomId,
+            actorId,
+            action,
+            details: {
+              actorName: actor.displayName,
+              actorRole: actor.role,
+              ...details,
+            },
+          },
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            { roomSlug: room.slug, action, message },
+            'Failed to write audit log entry',
+          );
+        });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn({ roomSlug: room.slug, action, message }, 'Failed to write audit log entry');
+    }
   }
 
   private assertStaffPeer(socketId: string, roomSlug: string): PeerSessionMachine {
