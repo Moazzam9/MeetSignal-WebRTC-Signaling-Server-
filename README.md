@@ -1,10 +1,25 @@
 # MeetSignal
 
-**Live app:** https://meetsignal-webrtc-signaling-server.onrender.com
+**Live App:** [https://meetsignal-webrtc-signaling-server.onrender.com](https://meetsignal-webrtc-signaling-server.onrender.com)
+
+![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=flat-square&logo=typescript&logoColor=white)
+![NestJS](https://img.shields.io/badge/NestJS-E0234E?style=flat-square&logo=nestjs&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![WebRTC](https://img.shields.io/badge/WebRTC-333333?style=flat-square&logo=webrtc&logoColor=white)
+![Socket.IO](https://img.shields.io/badge/Socket.IO-010101?style=flat-square&logo=socketdotio&logoColor=white)
+![Prisma](https://img.shields.io/badge/Prisma-3982CE?style=flat-square&logo=Prisma&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=flat-square&logo=postgresql&logoColor=white)
 
 MeetSignal is a production-grade, full-mesh WebRTC video-room platform. It pairs a **NestJS + TypeScript** signaling service (REST + Socket.IO) with a **React + Vite + Tailwind CSS** frontend and **Prisma + Neon PostgreSQL** persistence — deployed as a single same-origin service on Render with P2P media relayed only for signaling; audio, video, screen share, and chat never pass through the server.
 
 > **No Docker required.** Local development runs natively on Windows, macOS, or Linux with Node.js LTS and a free-tier [Neon](https://neon.tech) PostgreSQL database.
+
+### 🛠️ Tech Stack
+
+- **Frontend:** React, Vite, Tailwind CSS, WebRTC, MediaPipe, Web Speech API
+- **Backend:** NestJS, Socket.IO, Prisma ORM
+- **Database:** PostgreSQL (Neon Serverless)
+- **Deployment:** Render (Single-instance native Node.js), Metered.ca (TURN Relay)
 
 ---
 
