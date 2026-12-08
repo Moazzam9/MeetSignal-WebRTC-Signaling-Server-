@@ -35,7 +35,8 @@ export function configureApp(app: INestApplication): ConfigService<EnvConfig, tr
         directives: {
           defaultSrc: ["'self'"],
           connectSrc: ["'self'", 'wss:', 'ws:'],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"],
+          workerSrc: ["'self'", 'blob:'],
           styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
           fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
           imgSrc: ["'self'", 'data:', 'blob:'],

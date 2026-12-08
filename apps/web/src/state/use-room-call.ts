@@ -20,6 +20,7 @@ import {
   type MediaDeviceInventory,
 } from '../rtc/media-devices';
 import { SignalingClient, type SignalingHandshakeAuth } from '../rtc/signaling-client';
+import { VirtualBackgroundProcessor } from '../rtc/virtual-background';
 import {
   MAX_FILE_SHARE_BYTES,
   type DataChannelChatPayload,
@@ -69,6 +70,7 @@ export interface RoomCallState {
   callError: string | null;
   kickedReason: string | null;
   deniedReason: string | null;
+  backgroundBlur: boolean;
 }
 
 export interface JoinCallParams {
@@ -80,6 +82,8 @@ export interface JoinCallParams {
   videoMuted: boolean;
   audioDeviceId?: string;
   videoDeviceId?: string;
+  backgroundBlur?: boolean;
+  backgroundProcessor?: VirtualBackgroundProcessor | null;
 }
 
 export function mergeChatMessages(
@@ -133,6 +137,7 @@ export function useRoomCall(roomSlug: string) {
     callError: null,
     kickedReason: null,
     deniedReason: null,
+    backgroundBlur: false,
   });
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -152,6 +157,8 @@ export function useRoomCall(roomSlug: string) {
   selfPeerRef.current = state.selfPeer;
   const raisedHandsRef = useRef<Record<string, boolean>>({});
   raisedHandsRef.current = state.raisedHands;
+  const blurProcessorRef = useRef<VirtualBackgroundProcessor | null>(null);
+  const rawCameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const waitingPeersRef = useRef<PeerInfo[]>([]);
   waitingPeersRef.current = state.waitingPeers;
 
@@ -179,6 +186,10 @@ export function useRoomCall(roomSlug: string) {
     signalingRef.current = null;
     stopMediaStream(screenStreamRef.current);
     screenStreamRef.current = null;
+    void blurProcessorRef.current?.stop();
+    blurProcessorRef.current = null;
+    rawCameraTrackRef.current?.stop();
+    rawCameraTrackRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -304,7 +315,16 @@ export function useRoomCall(roomSlug: string) {
         selectedVideoDeviceId: params.videoDeviceId ?? '',
         raisedHands: {},
         fileShares: [],
+        backgroundBlur: params.backgroundBlur === true,
       }));
+
+      if (params.backgroundBlur === true && params.backgroundProcessor?.isRunning) {
+        blurProcessorRef.current = params.backgroundProcessor;
+        rawCameraTrackRef.current = params.backgroundProcessor.rawTrack;
+      } else {
+        blurProcessorRef.current = null;
+        rawCameraTrackRef.current = null;
+      }
 
       localStreamRef.current = params.localStream;
 
@@ -754,6 +774,7 @@ export function useRoomCall(roomSlug: string) {
         fileShares: [],
         screenSharing: false,
         screenStream: null,
+        backgroundBlur: false,
       }));
     }
   }, [cleanupResources, roomSlug]);
@@ -1016,6 +1037,14 @@ export function useRoomCall(roomSlug: string) {
   }, []);
 
   const switchVideoInput = useCallback(async (deviceId: string): Promise<MediaStream | null> => {
+    const blurProcessor = blurProcessorRef.current;
+    if (blurProcessor) {
+      blurProcessorRef.current = null;
+      rawCameraTrackRef.current?.stop();
+      rawCameraTrackRef.current = null;
+      void blurProcessor.stop();
+      setState((prev) => ({ ...prev, backgroundBlur: false }));
+    }
     try {
       const nextTrack = await captureSingleTrack('video', deviceId, !videoMutedRef.current);
       if (!nextTrack) return localStreamRef.current;
@@ -1044,6 +1073,71 @@ export function useRoomCall(roomSlug: string) {
   const selectAudioOutput = useCallback((deviceId: string) => {
     setState((prev) => ({ ...prev, selectedAudioOutputId: deviceId }));
   }, []);
+
+  const toggleBackgroundBlur = useCallback(async () => {
+    if (screenStreamRef.current) {
+      setState((prev) => ({
+        ...prev,
+        callError: 'Stop screen sharing before toggling the virtual background.',
+      }));
+      return;
+    }
+
+    const stream = localStreamRef.current;
+    const enabling = !state.backgroundBlur;
+
+    if (enabling) {
+      if (!VirtualBackgroundProcessor.isSupported()) {
+        setState((prev) => ({
+          ...prev,
+          callError: 'Virtual background is not supported in this browser.',
+        }));
+        return;
+      }
+      const rawTrack = stream?.getVideoTracks()[0] ?? null;
+      if (!stream || !rawTrack) {
+        setState((prev) => ({ ...prev, callError: 'Turn your camera on to enable blur.' }));
+        return;
+      }
+
+      const processor = new VirtualBackgroundProcessor();
+      try {
+        const processedTrack = await processor.start(rawTrack);
+        for (const oldTrack of stream.getVideoTracks()) {
+          stream.removeTrack(oldTrack);
+        }
+        stream.addTrack(processedTrack);
+        blurProcessorRef.current = processor;
+        rawCameraTrackRef.current = rawTrack;
+        await meshRef.current?.replaceVideoTrack(processedTrack);
+        setState((prev) => ({ ...prev, backgroundBlur: true, callError: null }));
+      } catch (error: unknown) {
+        await processor.stop();
+        const message =
+          error instanceof Error ? error.message : 'Unable to enable virtual background';
+        setState((prev) => ({ ...prev, callError: message }));
+      }
+      return;
+    }
+
+    const processor = blurProcessorRef.current;
+    const rawTrack = rawCameraTrackRef.current ?? processor?.rawTrack ?? null;
+    blurProcessorRef.current = null;
+    rawCameraTrackRef.current = null;
+    if (processor) {
+      await processor.stop();
+    }
+    if (stream && rawTrack) {
+      for (const oldTrack of stream.getVideoTracks()) {
+        stream.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      stream.addTrack(rawTrack);
+      rawTrack.enabled = !videoMutedRef.current;
+      await meshRef.current?.replaceVideoTrack(rawTrack);
+    }
+    setState((prev) => ({ ...prev, backgroundBlur: false }));
+  }, [state.backgroundBlur]);
 
   const toggleRaiseHand = useCallback(() => {
     const selfPeerId = selfPeerRef.current?.peerId;
@@ -1117,6 +1211,7 @@ export function useRoomCall(roomSlug: string) {
     sendChatMessage,
     sendFileShare,
     toggleRaiseHand,
+    toggleBackgroundBlur,
     kickPeer,
     setRole,
     requestMute,

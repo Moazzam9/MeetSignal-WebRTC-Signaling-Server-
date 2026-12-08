@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import {
   LockKeyIcon,
+  MagicWandIcon,
   MicrophoneIcon,
   MicrophoneSlashIcon,
   VideoCameraIcon,
@@ -8,6 +9,7 @@ import {
   WarningCircleIcon,
 } from '@phosphor-icons/react';
 import type { RoomJoinInfo } from '@meetsignal/shared';
+import { VirtualBackgroundProcessor } from '../rtc/virtual-background';
 import {
   captureLocalMedia,
   createAudioLevelMonitor,
@@ -30,6 +32,8 @@ interface DeviceCheckPanelProps {
     videoDeviceId?: string;
     passcode?: string;
     guestName?: string;
+    backgroundBlur?: boolean;
+    backgroundProcessor?: VirtualBackgroundProcessor | null;
   }) => Promise<void>;
 }
 
@@ -47,6 +51,8 @@ export function DeviceCheckPanel({
   const [videoMuted, setVideoMuted] = useState<boolean>(false);
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [blurEnabled, setBlurEnabled] = useState<boolean>(false);
+  const [blurBusy, setBlurBusy] = useState<boolean>(false);
   const [passcode, setPasscode] = useState<string>('');
   const [guestName, setGuestName] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<{ passcode?: string; guestName?: string }>({});
@@ -54,6 +60,8 @@ export function DeviceCheckPanel({
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const handedOffRef = useRef<boolean>(false);
+  const blurProcessorRef = useRef<VirtualBackgroundProcessor | null>(null);
+  const rawVideoTrackRef = useRef<MediaStreamTrack | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,6 +70,11 @@ export function DeviceCheckPanel({
 
     async function initPreview() {
       setMediaError(null);
+      setBlurEnabled(false);
+      void blurProcessorRef.current?.stop();
+      blurProcessorRef.current = null;
+      rawVideoTrackRef.current?.stop();
+      rawVideoTrackRef.current = null;
       stopMediaStream(streamRef.current);
       streamRef.current = null;
 
@@ -118,6 +131,10 @@ export function DeviceCheckPanel({
       unsubscribeDevices();
       stopMeter?.();
       if (!handedOffRef.current) {
+        void blurProcessorRef.current?.stop();
+        blurProcessorRef.current = null;
+        rawVideoTrackRef.current?.stop();
+        rawVideoTrackRef.current = null;
         stopMediaStream(streamRef.current);
         streamRef.current = null;
       }
@@ -140,6 +157,61 @@ export function DeviceCheckPanel({
     for (const track of streamRef.current?.getVideoTracks() ?? []) {
       track.enabled = !nextMuted;
     }
+  };
+
+  const handleToggleBlur = async () => {
+    if (blurBusy) return;
+    const stream = streamRef.current;
+
+    if (!blurEnabled) {
+      if (!VirtualBackgroundProcessor.isSupported()) {
+        setMediaError('Virtual background is not supported in this browser.');
+        return;
+      }
+      const rawTrack = stream?.getVideoTracks()[0] ?? null;
+      if (!stream || !rawTrack) {
+        setMediaError('Turn your camera on to enable background blur.');
+        return;
+      }
+      setBlurBusy(true);
+      setMediaError(null);
+      const processor = new VirtualBackgroundProcessor();
+      try {
+        const processedTrack = await processor.start(rawTrack);
+        for (const oldTrack of stream.getVideoTracks()) {
+          stream.removeTrack(oldTrack);
+        }
+        stream.addTrack(processedTrack);
+        blurProcessorRef.current = processor;
+        rawVideoTrackRef.current = rawTrack;
+        setBlurEnabled(true);
+      } catch (error: unknown) {
+        await processor.stop();
+        setMediaError(error instanceof Error ? error.message : 'Unable to enable background blur.');
+      } finally {
+        setBlurBusy(false);
+      }
+      return;
+    }
+
+    setBlurBusy(true);
+    const processor = blurProcessorRef.current;
+    const rawTrack = rawVideoTrackRef.current ?? processor?.rawTrack ?? null;
+    blurProcessorRef.current = null;
+    rawVideoTrackRef.current = null;
+    if (processor) {
+      await processor.stop();
+    }
+    if (stream && rawTrack) {
+      for (const oldTrack of stream.getVideoTracks()) {
+        stream.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      stream.addTrack(rawTrack);
+      rawTrack.enabled = !videoMuted;
+    }
+    setBlurEnabled(false);
+    setBlurBusy(false);
   };
 
   const handleSubmit = async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -168,6 +240,12 @@ export function DeviceCheckPanel({
         ...(selectedVideoId ? { videoDeviceId: selectedVideoId } : {}),
         ...(joinInfo.requiresPasscode ? { passcode: passcode.trim() } : {}),
         ...(joinInfo.authMode === 'guest_invite' ? { guestName: guestName.trim() } : {}),
+        ...(blurEnabled
+          ? {
+              backgroundBlur: true,
+              backgroundProcessor: blurProcessorRef.current,
+            }
+          : {}),
       });
     } catch {
       handedOffRef.current = false;
@@ -250,6 +328,25 @@ export function DeviceCheckPanel({
                 <VideoCameraIcon size={18} aria-hidden="true" />
               )}
               <span>{videoMuted ? 'Camera Off' : 'Camera On'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void handleToggleBlur();
+              }}
+              disabled={blurBusy}
+              aria-pressed={blurEnabled}
+              aria-label={blurEnabled ? 'Disable background blur' : 'Enable background blur'}
+              title={blurEnabled ? 'Virtual background is on' : 'Blur your camera background'}
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition-colors duration-200 disabled:opacity-60 ${
+                blurEnabled
+                  ? 'border-accent bg-accent text-on-accent'
+                  : 'border-border bg-muted text-foreground hover:border-primary/60'
+              }`}
+            >
+              <MagicWandIcon size={18} aria-hidden="true" />
+              <span>{blurEnabled ? 'Blur On' : 'Blur BG'}</span>
             </button>
 
             <div className="flex flex-1 items-center gap-2 min-w-[140px]">

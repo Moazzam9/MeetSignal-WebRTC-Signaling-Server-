@@ -302,6 +302,7 @@ export function PreviewPage() {
     callError: mediaError,
     kickedReason: null,
     deniedReason: null,
+    backgroundBlur: false,
   };
 
   return (

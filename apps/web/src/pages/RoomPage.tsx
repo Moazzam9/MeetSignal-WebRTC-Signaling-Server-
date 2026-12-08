@@ -8,6 +8,7 @@ import { WaitingLobbyView } from '../components/WaitingLobbyView';
 import { ApiClientError } from '../lib/api-client';
 import { closeRoom, createRoomInvite, getRoomJoinInfo } from '../lib/rooms-api';
 import { stopMediaStream } from '../rtc/media-devices';
+import type { VirtualBackgroundProcessor } from '../rtc/virtual-background';
 import { useAuth } from '../state/use-auth';
 import { useRoomCall } from '../state/use-room-call';
 
@@ -38,6 +39,7 @@ export function RoomPage() {
     sendChatMessage,
     sendFileShare,
     toggleRaiseHand,
+    toggleBackgroundBlur,
     kickPeer,
     setRole,
     requestMute,
@@ -98,6 +100,8 @@ export function RoomPage() {
     videoDeviceId?: string;
     passcode?: string;
     guestName?: string;
+    backgroundBlur?: boolean;
+    backgroundProcessor?: VirtualBackgroundProcessor | null;
   }) => {
     setLocalStream(params.localStream);
 
@@ -115,6 +119,12 @@ export function RoomPage() {
         localStream: params.localStream,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
+        ...(params.backgroundBlur
+          ? {
+              backgroundBlur: true,
+              backgroundProcessor: params.backgroundProcessor ?? null,
+            }
+          : {}),
       });
       return;
     }
@@ -129,6 +139,12 @@ export function RoomPage() {
         localStream: params.localStream,
         audioMuted: params.audioMuted,
         videoMuted: params.videoMuted,
+        ...(params.backgroundBlur
+          ? {
+              backgroundBlur: true,
+              backgroundProcessor: params.backgroundProcessor ?? null,
+            }
+          : {}),
       });
     }
   };
@@ -293,6 +309,7 @@ export function RoomPage() {
         onSendChat={sendChatMessage}
         onSendFile={sendFileShare}
         onToggleRaiseHand={toggleRaiseHand}
+        onToggleBackgroundBlur={toggleBackgroundBlur}
         onLeave={async () => {
           await leaveCall();
           stopMediaStream(localStream);

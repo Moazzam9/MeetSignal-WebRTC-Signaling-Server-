@@ -13,6 +13,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@mediapipe/selfie_segmentation": "^0.1.1675465747",
     "@meetsignal/shared": "*",
     "@phosphor-icons/react": "^2.1.7",
     "react": "^19.0.0",

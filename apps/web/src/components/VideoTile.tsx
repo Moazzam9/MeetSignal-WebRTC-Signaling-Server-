@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CellSignalFullIcon,
   CellSignalLowIcon,
@@ -7,6 +7,7 @@ import {
   DesktopIcon,
   HandWavingIcon,
   MicrophoneSlashIcon,
+  PictureInPictureIcon,
   UserCircleIcon,
   VideoCameraSlashIcon,
   WarningCircleIcon,
@@ -57,6 +58,43 @@ export function VideoTile({
   handRaised = false,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isPip, setIsPip] = useState(false);
+  const [pipSupported, setPipSupported] = useState(false);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const supported = typeof el.requestPictureInPicture === 'function';
+    setPipSupported(supported);
+    if (!supported) return;
+
+    const syncPipState = () => {
+      setIsPip(document.pictureInPictureElement === el);
+    };
+    const onEnter = () => {
+      setIsPip(true);
+    };
+    const onLeave = () => {
+      setIsPip(false);
+    };
+    syncPipState();
+    el.addEventListener('enterpictureinpicture', onEnter);
+    el.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      el.removeEventListener('enterpictureinpicture', onEnter);
+      el.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, []);
+
+  const handleTogglePip = () => {
+    const el = videoRef.current;
+    if (!el || typeof el.requestPictureInPicture !== 'function') return;
+    if (document.pictureInPictureElement === el) {
+      void document.exitPictureInPicture().catch(() => undefined);
+      return;
+    }
+    void el.requestPictureInPicture().catch(() => undefined);
+  };
 
   useEffect(() => {
     const el = videoRef.current;
@@ -208,6 +246,24 @@ export function VideoTile({
             >
               <VideoCameraSlashIcon size={15} weight="bold" aria-hidden="true" />
             </span>
+          ) : null}
+          {pipSupported && (hasVideo || isScreenShare) ? (
+            <button
+              type="button"
+              onClick={handleTogglePip}
+              aria-label={
+                isPip
+                  ? `Exit picture-in-picture for ${peer.displayName}`
+                  : `Picture-in-picture for ${peer.displayName}`
+              }
+              aria-pressed={isPip}
+              title={isPip ? 'Exit Picture-in-Picture' : 'Picture-in-Picture'}
+              className={`pointer-events-auto flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                isPip ? 'bg-accent text-on-accent' : 'bg-card/90 text-foreground hover:bg-card'
+              }`}
+            >
+              <PictureInPictureIcon size={15} weight="bold" aria-hidden="true" />
+            </button>
           ) : null}
         </div>
       </div>

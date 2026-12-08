@@ -18,6 +18,7 @@ import {
   InfoIcon,
   LockKeyIcon,
   LockOpenIcon,
+  MagicWandIcon,
   MicrophoneIcon,
   MicrophoneSlashIcon,
   PaperPlaneRightIcon,
@@ -57,6 +58,7 @@ interface CallRoomViewProps {
   onSendChat: (text: string) => boolean;
   onSendFile?: (file: File) => Promise<string | null>;
   onToggleRaiseHand?: () => void;
+  onToggleBackgroundBlur?: () => Promise<void>;
   onLeave: () => Promise<void>;
   onKickPeer: (peerId: string) => Promise<void>;
   onSetRole?: (peerId: string, role: AssignableRoomRole) => Promise<void>;
@@ -91,6 +93,7 @@ export function CallRoomView({
   onSendChat,
   onSendFile,
   onToggleRaiseHand,
+  onToggleBackgroundBlur,
   onLeave,
   onKickPeer,
   onSetRole,
@@ -1181,6 +1184,34 @@ export function CallRoomView({
             <SubtitlesIcon size={18} aria-hidden="true" />
             <span className="hidden sm:inline">CC</span>
           </button>
+
+          {onToggleBackgroundBlur ? (
+            <button
+              type="button"
+              onClick={() => {
+                void onToggleBackgroundBlur();
+              }}
+              aria-pressed={callState.backgroundBlur}
+              aria-label={
+                callState.backgroundBlur ? 'Disable background blur' : 'Enable background blur'
+              }
+              title={
+                callState.backgroundBlur
+                  ? 'Virtual background is on'
+                  : 'Blur your camera background'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors duration-200 ${
+                callState.backgroundBlur
+                  ? 'border-accent bg-accent text-on-accent'
+                  : 'border-border bg-muted text-foreground hover:border-primary/60'
+              }`}
+            >
+              <MagicWandIcon size={18} aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {callState.backgroundBlur ? 'Blur On' : 'Blur BG'}
+              </span>
+            </button>
+          ) : null}
 
           {onToggleForceRelay ? (
             <button

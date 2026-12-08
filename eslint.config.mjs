@@ -16,6 +16,7 @@ export default tseslint.config(
       'design-system/**',
       'eslint.config.mjs',
       'apps/api/jest.config.cjs',
+      'apps/web/public/**',
     ],
   },
   js.configs.recommended,

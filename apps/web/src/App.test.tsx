@@ -168,6 +168,7 @@ describe('StatusPage & WebRTC helpers', () => {
           callError: null,
           kickedReason: null,
           deniedReason: null,
+          backgroundBlur: false,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -388,6 +389,7 @@ describe('StatusPage & WebRTC helpers', () => {
           callError: null,
           kickedReason: null,
           deniedReason: null,
+          backgroundBlur: false,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -436,6 +438,7 @@ describe('StatusPage & WebRTC helpers', () => {
           callError: 'Lost connection',
           kickedReason: null,
           deniedReason: null,
+          backgroundBlur: false,
         }}
         onToggleAudio={vi.fn()}
         onToggleVideo={vi.fn()}
